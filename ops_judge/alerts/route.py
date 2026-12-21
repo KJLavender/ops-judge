@@ -1,4 +1,4 @@
-"""Turn the judges' answers into one of three routes: page now, add to the hourly digest, or mute."""
+"""Turn the judges' answers into one of three routes: page now, list as not urgent (digest), or mute."""
 
 from __future__ import annotations
 
@@ -26,6 +26,18 @@ def route(page: Decision, severity: Decision | None, ongoing_page: str | None = 
     return Route("digest", "no user impact" + (f", severity {sev}" if sev is not None else ""))
 
 
-def ongoing(paged: dict[str, str], service: str, firing_names: list[str]) -> str | None:
-    """`paged` maps alertname -> service for alerts that paged; return one that is still firing on `service`."""
-    return next((name for name, svc in paged.items() if svc == service and name in firing_names), None)
+def ongoing(paged: list[dict], labels: dict, firing: list[dict]) -> str | None:
+    """Name of another alert on the same service that already paged and is still firing, if any.
+
+    `paged` holds the label sets of alerts that paged, `labels` is the new alert's, `firing` the alerts firing
+    now. The very alert that paged must still fire: the same alertname on another service proves nothing.
+    Alertmanager may add external labels that Prometheus' own list lacks, hence subset rather than equality.
+    Without a service label there is no telling what belongs together, so nothing is muted."""
+    if not labels.get("service"):
+        return None
+    for p in paged:
+        same_service = all(p.get(k) == labels.get(k) for k in ("namespace", "service"))
+        if same_service and p.get("alertname") != labels.get("alertname") and any(
+                f["labels"].get("alertname") == p.get("alertname") and f["labels"].items() <= p.items() for f in firing):
+            return p["alertname"]
+    return None

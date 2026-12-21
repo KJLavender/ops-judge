@@ -59,11 +59,12 @@ def d(value, status="decided"):
 
 
 def test_route_pages_once_per_incident_not_per_time_window():
-    paged = {"ShopHighErrorRate": "shop"}
+    paged = [ALERT["labels"]]
+    new = {"alertname": "ShopSlowResponses", "namespace": "lab", "service": "shop"}
     # The paged alert is still firing: same incident, don't wake anyone twice.
-    assert route(d(True), None, ongoing(paged, "shop", ["ShopHighErrorRate"])).kind == "mute"
+    assert route(d(True), None, ongoing(paged, new, [ALERT])).kind == "mute"
     # It has resolved: a new alert minutes later is a new incident and must page.
-    assert route(d(True), None, ongoing(paged, "shop", [])).kind == "page"
+    assert route(d(True), None, ongoing(paged, new, [])).kind == "page"
     # Another service's incident doesn't mute this one.
-    assert route(d(True), None, ongoing(paged, "batch", ["ShopHighErrorRate"])).kind == "page"
+    assert route(d(True), None, ongoing(paged, new | {"service": "batch"}, [ALERT])).kind == "page"
     assert route(d(False), None, None).kind == "digest"

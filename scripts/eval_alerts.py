@@ -83,13 +83,15 @@ def main() -> None:
     # Full routing: an alert is muted only while another alert on the same service that already paged is still
     # firing (known at decision time from other_alerts_firing_now).
     from judge_core.cascade import Decision
-    paged: dict[str, str] = {}
+    paged: list[dict] = []
     routed, routes = {}, {}
     for r in rows:
         d, s = decisions[r["id"]], r["state"]
-        rt = route(Decision(**d["page"]), Decision(**d["severity"]), ongoing(paged, s["service"], s["other_alerts_firing_now"]))
+        # The recordings kept the names of the other firing alerts, not their labels; the lab runs one of each.
+        firing = [{"labels": p} for p in paged if p["alertname"] in s["other_alerts_firing_now"]]
+        rt = route(Decision(**d["page"]), Decision(**d["severity"]), ongoing(paged, r["labels"], firing))
         if rt.kind == "page":
-            paged[s["alert"]] = s["service"]
+            paged.append(r["labels"])
         routed[r["id"]], routes[r["id"]] = rt.kind == "page", rt.kind
     results["ops-judge (with dedupe)"] = score(rows, routed)
 

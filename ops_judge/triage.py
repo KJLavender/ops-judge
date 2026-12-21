@@ -39,6 +39,13 @@ MAX_LOG_LINES = 3000
 TRANSIENT = ("flaky_test", "infrastructure")
 
 
+def db_path() -> Path:
+    """Audit log and review queue. OPSJUDGE_DB moves it (the GitHub Action does, to upload it afterwards)."""
+    path = Path(os.environ.get("OPSJUDGE_DB") or ROOT / "data/triage.sqlite")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 class Skipped:
     """Placeholder tier that always declines, so the trace shows why it was skipped."""
 
@@ -123,81 +130,98 @@ def build_cascade(args, store: Store) -> Cascade:
                               "human": HumanQueue(store)}, store)
 
 
+def failed_jobs(repo: str, run: dict, job_id: str | None) -> tuple[list[dict], str | None]:
+    """Failed jobs of the latest attempt. If a later attempt passed, those of the first attempt instead, plus
+    a line saying what the rerun did (shown at the end, never to the judges)."""
+    jobs, outcome = all_jobs(repo, run["id"], "latest"), None
+
+    def pick(js: list[dict]) -> list[dict]:
+        return [j for j in js if j.get("conclusion") == "failure" and (job_id is None or str(j["id"]) == job_id)]
+
+    if not pick(jobs) and run.get("run_attempt", 1) > 1:
+        jobs = [j for j in all_jobs(repo, run["id"], "all") if j.get("run_attempt", 1) == 1]
+        outcome = f"attempt {run['run_attempt']} concluded {run['conclusion']}"
+    return pick(jobs), outcome
+
+
 def triage(args) -> list[dict]:
     m = URL.search(args.url)
     if not m:
         sys.exit("expected https://github.com/OWNER/REPO/actions/runs/RUN_ID[/job/JOB_ID]")
     repo, run_id, job_id = m.group(1), int(m.group(2)), m.group(3)
-    timings: dict[str, float] = {}
     t0 = time.perf_counter()
     run = gh(f"repos/{repo}/actions/runs/{run_id}")
-
-    def failed(path: str) -> list[dict]:
-        return [j for j in gh(path)["jobs"]
-                if j.get("conclusion") == "failure" and (job_id is None or str(j["id"]) == job_id)]
-
-    jobs, outcome = failed(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"), None
-    if not jobs and run.get("run_attempt", 1) > 1:
-        # A later attempt passed: judge the first attempt as it was, then reveal what the rerun did.
-        jobs = failed(f"repos/{repo}/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
-        outcome = f"attempt {run['run_attempt']} concluded {run['conclusion']}"
+    jobs, outcome = failed_jobs(repo, run, job_id)
     if not jobs:
         sys.exit("no failed jobs in this run")
     head = (run.get("head_repository") or {}).get("full_name")
-    is_fork = bool(head and head != repo)
-    files = changed_files(repo, run)
-    hunks = {} if args.no_context else changed_hunks(repo, run)
-    incidents = [] if args.no_context else github_incidents()
-    timings["fetch_run"] = time.perf_counter() - t0
-
-    (ROOT / "data").mkdir(exist_ok=True)  # fresh checkouts (e.g. the GitHub Action) have no data/ yet
-    store = Store(ROOT / "data/triage.sqlite")
-    cascade = build_cascade(args, store)
-    results = []
+    shared = {
+        "repo": repo, "run": run, "outcome": outcome, "is_fork": bool(head and head != repo),
+        "files": changed_files(repo, run), "hunks": {} if args.no_context else changed_hunks(repo, run),
+        "incidents": [] if args.no_context else github_incidents(), "fetch_run_s": time.perf_counter() - t0,
+    }
+    cascade = build_cascade(args, Store(db_path()))
+    if len(jobs) > args.max_jobs:
+        print(f"{len(jobs)} failed jobs; looking at the first {args.max_jobs} (raise it with --max-jobs)", file=sys.stderr)
+    results, rerun_requested = [], False
     for job in jobs[:args.max_jobs]:
-        t = time.perf_counter()
-        log = "\n".join(gh(f"repos/{repo}/actions/jobs/{job['id']}/logs", raw=True).split("\n")[-MAX_LOG_LINES:])
-        timings["fetch_log"] = time.perf_counter() - t
-        t = time.perf_counter()
-        main_hist, fixed, idx, main_fail = ([], 0, None, []) if args.no_history else history(repo, run, job["name"], args.days, args.max_runs)
-        timings["history"] = time.perf_counter() - t
-        t = time.perf_counter()
-        state = build_state(CIFailure(log=log, changed_files=files, is_fork_pr=is_fork,
-                                      main_history=main_hist, main_fixed_by_rerun=fixed), idx)
-        state.pop("rerun_result")  # the decision is made before any rerun
-        if not main_hist:
-            for k in ("main_runs_considered", "main_pass_rate", "main_failures", "main_failures_fixed_by_rerun"):
-                state.pop(k, None)  # no history: absent beats a misleading null/zero (same as the dataset)
-        tests = failing_tests(state["error_excerpt"])
-        state["failing_tests"] = tests[:5]
-        if not args.no_history and tests:
-            state |= context.test_history(tests, main_fail, run["created_at"], args.days)
-        if not args.no_context:
-            state |= context.same_error_elsewhere(mask(state["first_error_line"]), run["head_branch"],
-                                                  other_branch_failures(repo, run, job["name"]), run["created_at"])
-            state |= context.github_incident(run["created_at"], incidents)
-            if hunks:
-                state |= context.changed_lines_hit(stack_frames(state["error_excerpt"]), hunks)
-        timings["preprocess"] = time.perf_counter() - t
-        t = time.perf_counter()
-        d = cascade.run(state, ["ci_failure_class"], context={"repo": repo, "run_id": run_id, "job": job["name"]})["ci_failure_class"]
-        timings["judge"] = time.perf_counter() - t
-        action = plan_action(d, is_fork_pr=is_fork, already_rerun=outcome is None and run.get("run_attempt", 1) > 1)
-        executed = None
-        if args.act or args.dry_run:
-            if outcome is None and run.get("run_attempt", 1) > 1:
-                # A later attempt failed too: if ops-judge called it flaky before, say it is a real problem now.
-                executed = followup_after_rerun(repo, run, job["name"], job["html_url"], dry_run=args.dry_run).as_dict()
-            else:
-                ctx = Context(repo=repo, run_id=run_id, run_attempt=run.get("run_attempt", 1), job=job["name"],
-                              job_url=job["html_url"], pr_number=pr_number(repo, run), decision=d.model_dump(),
-                              state=state, actual_outcome=outcome)
-                executed = execute(ctx, action, dry_run=args.dry_run).as_dict()
-        results.append({"repo": repo, "run_id": run_id, "run_url": run["html_url"], "job": job["name"],
-                        "job_url": job["html_url"], "is_fork_pr": is_fork, "log_lines": len(log.split("\n")),
-                        "state": state, "decision": d.model_dump(), "action": vars(action), "timings_s": dict(timings),
-                        "actual_outcome": outcome, "executed": executed})
+        try:
+            r = triage_job(args, cascade, job, rerun_requested=rerun_requested, **shared)
+        except RuntimeError as e:  # e.g. this job's log has expired: the other jobs still get their answer
+            r = {"repo": repo, "run_id": run_id, "job": job["name"], "job_url": job["html_url"], "error": str(e)}
+        rerun_requested |= r.pop("rerun_requested", False)
+        results.append(r)
     return results
+
+
+def triage_job(args, cascade: Cascade, job: dict, *, repo: str, run: dict, outcome: str | None, is_fork: bool,
+               files: list[str], hunks: dict, incidents: list[dict], fetch_run_s: float, rerun_requested: bool) -> dict:
+    timings, run_id = {"fetch_run": fetch_run_s}, run["id"]
+    t = time.perf_counter()
+    log = "\n".join(gh(f"repos/{repo}/actions/jobs/{job['id']}/logs", raw=True).split("\n")[-MAX_LOG_LINES:])
+    timings["fetch_log"] = time.perf_counter() - t
+    t = time.perf_counter()
+    main_hist, fixed, idx, main_fail = ([], 0, None, []) if args.no_history else history(repo, run, job["name"], args.days, args.max_runs)
+    timings["history"] = time.perf_counter() - t
+    t = time.perf_counter()
+    state = build_state(CIFailure(log=log, changed_files=files, is_fork_pr=is_fork,
+                                  main_history=main_hist, main_fixed_by_rerun=fixed), idx)
+    state.pop("rerun_result")  # the decision is made before any rerun
+    if not main_hist:
+        for k in ("main_runs_considered", "main_pass_rate", "main_failures", "main_failures_fixed_by_rerun"):
+            state.pop(k, None)  # no history: absent beats a misleading null/zero (same as the dataset)
+    tests = failing_tests(state["error_excerpt"])
+    state["failing_tests"] = tests[:5]
+    if not args.no_history and tests:
+        state |= context.test_history(tests, main_fail, run["created_at"], args.days)
+    if not args.no_context:
+        state |= context.same_error_elsewhere(mask(state["first_error_line"]), run["head_branch"],
+                                              other_branch_failures(repo, run, job["name"]), run["created_at"])
+        state |= context.github_incident(run["created_at"], incidents)
+        if hunks:
+            state |= context.changed_lines_hit(stack_frames(state["error_excerpt"]), hunks)
+    timings["preprocess"] = time.perf_counter() - t
+    t = time.perf_counter()
+    d = cascade.run(state, ["ci_failure_class"], context={"repo": repo, "run_id": run_id, "job": job["name"],
+                                                          "job_url": job["html_url"]})["ci_failure_class"]
+    timings["judge"] = time.perf_counter() - t
+    rerun_failed = outcome is None and run.get("run_attempt", 1) > 1
+    action = plan_action(d, is_fork_pr=is_fork, already_rerun=rerun_failed)
+    executed = None
+    if args.act or args.dry_run:
+        if rerun_failed:
+            # A later attempt failed too: if ops-judge called it flaky before, say it is a real problem now.
+            executed = followup_after_rerun(repo, run, job["name"], job["html_url"], dry_run=args.dry_run)
+        else:
+            executed = execute(Context(repo=repo, run_id=run_id, run_attempt=run.get("run_attempt", 1), job=job["name"],
+                                       job_url=job["html_url"], pr_number=pr_number(repo, run), decision=d.model_dump(),
+                                       state=state, actual_outcome=outcome, rerun_requested=rerun_requested),
+                               action, dry_run=args.dry_run)
+    return {"repo": repo, "run_id": run_id, "run_url": run["html_url"], "job": job["name"],
+            "job_url": job["html_url"], "is_fork_pr": is_fork, "log_lines": len(log.split("\n")),
+            "state": state, "decision": d.model_dump(), "action": vars(action), "timings_s": timings,
+            "actual_outcome": outcome, "executed": executed.as_dict() if executed else None,
+            "rerun_requested": bool(executed and executed.rerun_requested)}
 
 
 # --- terminal output ---
@@ -216,6 +240,10 @@ def bar(p: float, width: int = 20) -> str:
 
 
 def show(r: dict) -> None:
+    if "error" in r:
+        print(c(f"\n▶ {r['repo']}  run {r['run_id']}  ·  {r['job']}", "bold"))
+        print(c(f"  could not be triaged: {r['error']}", "red"))
+        return
     s, d = r["state"], r["decision"]
     print(c(f"\n▶ {r['repo']}  run {r['run_id']}  ·  {r['job']}", "bold"))
     print(c(f"  {r['job_url']}", "dim"))
@@ -273,6 +301,8 @@ def show(r: dict) -> None:
             print(c(f"  ✓ {x}", "green"))
         for x in r["executed"]["skipped"]:
             print(c(f"  – {x}", "dim"))
+        for x in r["executed"]["failed"]:
+            print(c(f"  ✗ {x}", "red"))
     if r["actual_outcome"]:
         print(c(f"  what actually happened: {r['actual_outcome']} (the decision above did not see this)", "cyan"))
     tm = r["timings_s"]
@@ -299,6 +329,8 @@ def main(argv: list[str] | None = None) -> None:
     else:
         for r in results:
             show(r)
+    if any("error" in r or (r.get("executed") or {}).get("failed") for r in results):
+        sys.exit(1)  # everything possible was done, but don't let a red step look green
 
 
 if __name__ == "__main__":

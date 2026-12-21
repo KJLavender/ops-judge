@@ -88,3 +88,38 @@ def test_comment_without_history_does_not_crash(gh_calls):
     calls, _ = gh_calls
     execute(ctx(state={"first_error_line": "boom", "main_pass_rate": None, "main_runs_considered": 0}), Action("needs_review", "?"))
     assert "boom" in calls[-1][-1] and "recent runs" not in calls[-1][-1]
+
+
+def test_run_is_rerun_once_even_with_several_flaky_jobs(gh_calls):
+    calls, _ = gh_calls
+    first = execute(ctx(job="a"), Action("rerun", "flaky"))
+    second = execute(ctx(job="b", rerun_requested=first.rerun_requested), Action("rerun", "flaky"))
+    assert first.rerun_requested and sum(c[1:3] == ["run", "rerun"] for c in calls) == 1
+    assert any("already requested" in s for s in second.skipped)
+    assert "ops-judge:7:b" in calls[-1][-1]  # the second job still gets its note
+
+
+def test_refused_rerun_is_reported_and_the_note_says_so(gh_calls, monkeypatch):
+    calls, _ = gh_calls
+
+    def run_cmd(cmd, dry_run):
+        if cmd[1:3] == ["run", "rerun"]:
+            raise RuntimeError("run 7 cannot be rerun")
+        calls.append(cmd)
+
+    monkeypatch.setattr(executor, "run_cmd", run_cmd)
+    out = execute(ctx(), Action("rerun", "flaky"))
+    assert not out.rerun_requested and "cannot be rerun" in out.failed[0]
+    assert "could not be rerun" in calls[-1][-1] and "Rerunning" not in calls[-1][-1]
+
+
+def test_failed_comment_or_webhook_does_not_raise(gh_calls, monkeypatch):
+    monkeypatch.setenv("OPSJUDGE_NOTIFY_WEBHOOK", "http://127.0.0.1:1/")
+
+    def run_cmd(cmd, dry_run):
+        if cmd[1] == "pr":
+            raise RuntimeError("Resource not accessible by integration")
+
+    monkeypatch.setattr(executor, "run_cmd", run_cmd)
+    out = execute(ctx(), Action("rerun", "infra", also_notify=True))
+    assert len(out.failed) == 2 and any("rerun failed jobs" in x for x in out.done)

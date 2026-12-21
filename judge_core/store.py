@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -21,13 +23,26 @@ CREATE TABLE IF NOT EXISTS review_queue (
 """
 
 
+def _locked(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self.lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
 class Store:
+    """One connection shared by all threads (the alert webhook handles each request in its own), so every
+    method holds the lock for its whole statement + commit."""
+
     def __init__(self, path: str | Path = ":memory:"):
-        self.db = sqlite3.connect(str(path))
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
 
     # --- audit ---
+    @_locked
     def log_decision(self, policy_id: str, input_hash: str, decision: Any, decided_by: str,
                      path: list[str], tiers: list[dict], latency_ms: float, cost_usd: float) -> int:
         cur = self.db.execute(
@@ -38,6 +53,7 @@ class Store:
         self.db.commit()
         return cur.lastrowid  # type: ignore[return-value]
 
+    @_locked
     def decisions(self, policy_id: str | None = None) -> list[dict]:
         sql, args = "SELECT * FROM decisions", ()
         if policy_id:
@@ -47,6 +63,7 @@ class Store:
                  "tiers": json.loads(r["tiers"])} for r in rows]
 
     # --- human queue ---
+    @_locked
     def enqueue(self, policy_id: str, input_hash: str, state: Any, question: dict, context: dict) -> int:
         self.db.execute(
             "INSERT OR IGNORE INTO review_queue (ts, policy_id, input_hash, state, question, context) VALUES (?,?,?,?,?,?)",
@@ -57,22 +74,26 @@ class Store:
                               (policy_id, input_hash)).fetchone()
         return row["id"]
 
+    @_locked
     def pending(self, policy_id: str | None = None) -> list[dict]:
         sql, args = "SELECT * FROM review_queue WHERE status='pending'", ()
         if policy_id:
             sql, args = sql + " AND policy_id = ?", (policy_id,)
         return [dict(r) for r in self.db.execute(sql + " ORDER BY id", args).fetchall()]
 
+    @_locked
     def label(self, item_id: int, label: Any) -> None:
         self.db.execute("UPDATE review_queue SET status='labeled', label=?, labeled_at=? WHERE id=?",
                         (json.dumps(label, ensure_ascii=False), time.time(), item_id))
         self.db.commit()
 
+    @_locked
     def lookup_label(self, policy_id: str, input_hash: str) -> tuple[bool, Any]:
         row = self.db.execute("SELECT label FROM review_queue WHERE policy_id=? AND input_hash=? AND status='labeled'",
                               (policy_id, input_hash)).fetchone()
         return (True, json.loads(row["label"])) if row else (False, None)
 
+    @_locked
     def export_labels(self, policy_id: str | None = None) -> list[dict]:
         """Labeled items as training/calibration data: {policy_id, state, label}."""
         sql, args = "SELECT policy_id, state, label FROM review_queue WHERE status='labeled'", ()
