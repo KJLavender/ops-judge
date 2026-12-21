@@ -24,6 +24,9 @@ from datetime import timedelta
 from pathlib import Path
 
 from judge_core import Cascade, HumanQueue, JevJudge, LLMJudge, RuleJudge, Store, load_policies
+from judge_core.calibration import Calibrator, calibrator_from_dict
+from judge_core.judges.llm import DEFAULT_MODEL
+from judge_core.policy import OptionGroup
 from judge_core.types import JudgeError, JudgeRequest, JudgeResult
 from ops_judge.ci.actions import plan_action
 from ops_judge.ci.executor import Context, execute, followup_after_rerun, pr_number
@@ -37,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 URL = re.compile(r"github\.com/([^/]+/[^/]+)/actions/runs/(\d+)(?:/job/(\d+))?")
 MAX_LOG_LINES = 3000
 TRANSIENT = ("flaky_test", "infrastructure")
+CALIBRATORS = ROOT / "policies/ci_calibrators.json"  # written by scripts/fit_calibrator.py
 
 
 def db_path() -> Path:
@@ -112,8 +116,22 @@ def github_incidents() -> list[dict]:
         return []
 
 
+def rerun_calibrators() -> dict[tuple[str, str], Calibrator]:
+    """Calibration for P(a rerun fixes it), or nothing when it was fitted on another model's answers."""
+    data = json.loads(CALIBRATORS.read_text(encoding="utf-8"))
+    model = os.environ.get("OPSJUDGE_LLM_MODEL", DEFAULT_MODEL)
+    if data["model"] != model:
+        print(f"--rerun-above ignored: the calibration was fitted on {data['model']}, not {model}", file=sys.stderr)
+        return {}
+    return {("ci_failure_class:rerun_fixes_it", "llm"): calibrator_from_dict(data["calibrator"])}
+
+
 def build_cascade(args, store: Store) -> Cascade:
-    policies = load_policies(ROOT / "policies/ci.yaml")
+    policies, calibrators = load_policies(ROOT / "policies/ci.yaml"), {}
+    if args.rerun_above is not None:
+        calibrators = rerun_calibrators()
+        for p in policies:
+            p.groups = {"rerun_fixes_it": OptionGroup(options=list(TRANSIENT), accept_if_above=args.rerun_above)}
     if args.jev:
         jev = JevJudge(url=args.jev)
     elif os.environ.get("TYPESAFE_API_KEY"):
@@ -127,7 +145,7 @@ def build_cascade(args, store: Store) -> Cascade:
     else:
         llm = LLMJudge()
     return Cascade(policies, {"rule": RuleJudge.from_policies(policies), "jev": jev, "llm": llm,
-                              "human": HumanQueue(store)}, store)
+                              "human": HumanQueue(store)}, store, calibrators)
 
 
 def failed_jobs(repo: str, run: dict, job_id: str | None) -> tuple[list[dict], str | None]:
@@ -284,9 +302,15 @@ def show(r: dict) -> None:
             if t["judge"] not in ("rule", "human"):
                 rest = sorted(a["probabilities"].items(), key=lambda kv: -kv[1])[1:3]
                 print(c("         " + "   ".join(f"{k} {v:.2f}" for k, v in rest), "dim"))
+            if g := t.get("group"):
+                print(f"         P(rerun fixes it) {g['raw']:.2f} raw, {g['p']:.2f} calibrated  "
+                      + (c("accept", "green") if g["accepted"] else c("escalate", "yellow")))
     final = d["decision"] if d["status"] == "decided" else d["status"]
     p_tr = None
     for t in reversed(d["tiers"]):
+        if t.get("group"):
+            p_tr = t["group"]["p"]
+            break
         if t.get("answer") and t["answer"].get("probabilities"):
             p_tr = sum(t["answer"]["probabilities"].get(k, 0.0) for k in TRANSIENT)
             break
@@ -309,6 +333,13 @@ def show(r: dict) -> None:
     print(c("  time: " + "  ".join(f"{k} {v:.1f}s" for k, v in tm.items()), "dim"))
 
 
+def probability(s: str) -> float:
+    p = float(s)
+    if not 0 < p <= 1:
+        raise argparse.ArgumentTypeError("must be above 0 and at most 1")
+    return p
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="ops-judge triage", description=__doc__.split("\n\n")[0])
     ap.add_argument("url", help="GitHub Actions run (or job) URL")
@@ -316,6 +347,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-llm", action="store_true", help="skip the LLM tier")
     ap.add_argument("--no-history", action="store_true", help="skip main-branch history (faster)")
     ap.add_argument("--no-context", action="store_true", help="skip other-branch failures, GitHub incidents, changed lines")
+    ap.add_argument("--rerun-above", type=probability, metavar="P",
+                    help="when no single cause is certain, still rerun if the calibrated chance that a rerun fixes it "
+                         "is at least P (0.7 is a good start; default: off, such cases go to a person)")
     ap.add_argument("--days", type=int, default=14)
     ap.add_argument("--max-runs", type=int, default=30, help="main-branch runs to inspect for history")
     ap.add_argument("--max-jobs", type=int, default=3)

@@ -31,7 +31,8 @@ def github(monkeypatch, tmp_path):
     monkeypatch.setattr(t, "all_jobs", lambda repo, run_id, attempts="all": state["jobs"])
     monkeypatch.setattr(t, "changed_files", lambda *a: [])
     monkeypatch.setenv("OPSJUDGE_DB", str(tmp_path / "sub/t.sqlite"))
-    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    for name in ("TYPESAFE_API_KEY", "OPSJUDGE_NOTIFY_WEBHOOK", "GITHUB_STEP_SUMMARY"):
+        monkeypatch.delenv(name, raising=False)
 
     def add(name, log):
         i = len(state["jobs"]) + 1

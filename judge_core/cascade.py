@@ -21,6 +21,7 @@ class Decision(BaseModel):
     decision: Any = None   # final value (bool for noul, option for choice, level index for score)
     decided_by: str | None = None
     confidence: float | None = None
+    basis: str | None = None  # option group whose summed probability decided; `confidence` is then that sum
     path: list[str] = Field(default_factory=list)
     tiers: list[dict] = Field(default_factory=list)
     latency_ms: float = 0.0
@@ -47,6 +48,21 @@ def verdict(p: Policy, a: Answer) -> tuple[bool, Any]:
     if need is None or a.top_prob >= need:
         return True, a.value
     return False, None
+
+
+def group_verdict(p: Policy, a: Answer, tier: str, calibrators: dict[tuple[str, str], Calibrator]) -> dict | None:
+    """Best option group this tier has a calibrator for (key: "<policy>:<group>"), or None."""
+    best = None
+    for name, g in p.groups.items():
+        cal = calibrators.get((f"{p.id}:{name}", tier))
+        if cal is None or a.kind != "choice":
+            continue
+        raw = sum(a.probabilities.get(o, 0.0) for o in g.options)  # type: ignore[union-attr]
+        res = {"name": name, "raw": raw, "p": cal(raw), "accepted": cal(raw) >= g.accept_if_above,
+               "option": max(g.options, key=lambda o: a.probabilities.get(o, 0.0))}  # type: ignore[union-attr]
+        if best is None or (res["accepted"], res["p"]) > (best["accepted"], best["p"]):
+            best = res
+    return best
 
 
 def exhausted(p: Policy, status_hint: str) -> tuple[str, Any]:
@@ -109,9 +125,14 @@ class Cascade:
                 cal = self.calibrators.get((p.id, tier))
                 ans = apply(cal, raw_ans) if cal else raw_ans
                 ok, value = verdict(p, ans) if tier not in ("rule", "human") else (True, _decision_value(p, ans))
+                group = None if ok or tier in ("rule", "human") else group_verdict(p, raw_ans, tier, self.calibrators)
                 d.tiers.append({"judge": tier, "raw": raw_ans.model_dump(), "calibrated": cal is not None,
-                                "answer": ans.model_dump(), "accepted": ok})
-                if ok:
+                                "answer": ans.model_dump(), "accepted": ok}
+                               | ({"group": group} if group else {}))
+                if group and group["accepted"]:
+                    d.status, d.decision, d.decided_by = "decided", group["option"], tier
+                    d.confidence, d.basis = group["p"], group["name"]
+                elif ok:
                     d.status, d.decision, d.decided_by, d.confidence = "decided", value, tier, ans.top_prob
             pending = [p for p in pending if out[p.id].status != "decided"]
             if not pending:

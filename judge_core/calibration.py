@@ -24,12 +24,11 @@ class IsotonicCalibrator:
 
     def fit(self, probs, labels) -> IsotonicCalibrator:
         p, t = np.asarray(probs, float), np.asarray(labels, float)
-        order = np.argsort(p, kind="stable")
-        p, t = p[order], t[order]
         # Pool-adjacent-violators: blocks of (sum, count, x_min, x_max)
         blocks: list[list[float]] = []
-        for pi, ti in zip(p, t):
-            blocks.append([ti, 1.0, pi, pi])
+        for pi in np.unique(p):  # equal inputs start as one block, else the fit depends on their order
+            same = t[p == pi]
+            blocks.append([float(same.sum()), float(len(same)), float(pi), float(pi)])
             while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] > blocks[-1][0] / blocks[-1][1]:
                 s, c, lo, _ = blocks.pop(-2)
                 blocks[-1] = [blocks[-1][0] + s, blocks[-1][1] + c, lo, blocks[-1][3]]

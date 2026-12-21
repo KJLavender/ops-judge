@@ -1,8 +1,11 @@
 """All follow-up experiments on the rerun dataset, from cached predictions (no model calls here).
 
   1. per-model metrics, on all cases and on cases without label noise
-  2. calibration: cross-validated isotonic fit -> ECE before/after; "answer only when sure" curve
+  2. calibration: cross-validated isotonic fit -> ECE before/after; "answer only when sure" curve.
+     Jobs of one run stay in one fold, and numbers are averaged over 20 random splits (one split can be lucky);
+     "unseen_repo" fits on all other repos instead
   3. cost-based threshold: rerun vs send-to-human, minimising expected engineer minutes
+  4. live policy: what `ops-judge triage` does with these cases, with and without --rerun-above
   5. agreement: decision model + LLM must agree, otherwise human
   per-repo breakdown
 
@@ -27,10 +30,13 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from eval_reruns import TRANSIENT, auroc, dedupe  # noqa: E402
+from judge_core import RuleJudge, load_policies  # noqa: E402
 from judge_core.calibration import IsotonicCalibrator, ece  # noqa: E402
+from judge_core.cascade import verdict  # noqa: E402
+from judge_core.types import Answer, JudgeRequest  # noqa: E402
 
 OUT = ROOT / "examples/out"
-FOLDS = 5
+FOLDS, SPLITS = 5, 20
 
 
 def p_transient(a: dict) -> float:
@@ -39,23 +45,58 @@ def p_transient(a: dict) -> float:
     return sum(a["probabilities"].get(k, 0.0) for k in TRANSIENT)
 
 
-def load(name: str) -> dict[str, float]:
+def load_answers(name: str) -> dict[str, dict]:
     path = OUT / f"preds_reruns_{name}.jsonl"
     if not path.exists():
         return {}
     preds = map(json.loads, path.read_text(encoding="utf-8").splitlines())
-    return {p["id"]: p_transient(p["answer"]) for p in preds if p.get("answer")}
+    return {p["id"]: p["answer"] for p in preds if p.get("answer")}
 
 
-def cv_calibrate(s: np.ndarray, y: np.ndarray, seed: int = 0) -> np.ndarray:
-    """Out-of-fold isotonic calibration: each case is calibrated by a fit that never saw its label."""
-    idx = np.random.default_rng(seed).permutation(len(y))
+def load(name: str) -> dict[str, float]:
+    return {i: p_transient(a) for i, a in load_answers(name).items()}
+
+
+def cv_calibrate(s: np.ndarray, y: np.ndarray, groups: np.ndarray, folds: int = FOLDS, seed: int = 0) -> np.ndarray:
+    """Out-of-fold isotonic calibration: each case is calibrated by a fit that saw nothing of its group."""
+    names = np.random.default_rng(seed).permutation(np.unique(groups))
     out = np.zeros(len(y))
-    for fold in np.array_split(idx, FOLDS):
-        train = np.setdiff1d(idx, fold)
-        cal = IsotonicCalibrator().fit(s[train], y[train])
-        out[fold] = [cal(x) for x in s[fold]]
+    for fold in np.array_split(names, folds):
+        test = np.isin(groups, fold)
+        cal = IsotonicCalibrator().fit(s[~test], y[~test])
+        out[test] = [cal(x) for x in s[test]]
     return out
+
+
+def average(items: list):
+    """Element-wise mean of equally shaped nested dicts / lists of numbers (None = not defined for that split)."""
+    first = items[0]
+    if isinstance(first, dict):
+        return {k: average([x[k] for x in items]) for k in first}
+    if isinstance(first, list):
+        return [average([x[i] for x in items]) for i in range(len(first))]
+    nums = [x for x in items if x is not None]
+    return float(np.mean(nums)) if nums else None
+
+
+def live_policy(rows: list[dict], answers: dict[str, Answer], cals: list[np.ndarray], y: np.ndarray, above: float | None) -> dict:
+    """Rule tier, then the LLM with the thresholds in policies/ci.yaml, then optionally --rerun-above."""
+    policy = load_policies(ROOT / "policies/ci.yaml")[0]
+    rule, question = RuleJudge.from_policies([policy]), policy.to_question()
+    decided = []
+    for r in rows:
+        hit = rule.judge(JudgeRequest(state=r["state"], questions=[question])).answers.get(policy.id)
+        ok, value = (True, hit.value) if hit else verdict(policy, answers[r["id"]])
+        decided.append(value if ok else None)
+    transient, open_ = np.array([v in TRANSIENT for v in decided]), np.array([v is None for v in decided])
+
+    def one(cal: np.ndarray) -> dict:
+        rerun = transient | (open_ & (cal >= above)) if above is not None else transient
+        human = open_ & ~rerun
+        return {"rerun": int(rerun.sum()), "rerun_fixed_it": float(y[rerun].mean()),
+                "to_human": int(human.sum()), "to_human_rerun_would_fix": int(y[human].sum())}
+
+    return average([one(c) for c in cals])
 
 
 def metrics(s: np.ndarray, y: np.ndarray) -> dict:
@@ -69,7 +110,8 @@ def selective(s: np.ndarray, y: np.ndarray) -> list[dict]:
     for t in (0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95):
         m = conf >= t
         rows.append({"threshold": t, "answered": int(m.sum()), "coverage": float(m.mean()),
-                     "accuracy": float(np.mean((s[m] >= 0.5) == y[m])) if m.any() else None})
+                     "accuracy": float(np.mean((s[m] >= 0.5) == y[m])) if m.any() else None,
+                     "always_rerun": float(y[m].mean()) if m.any() else None})
     return rows
 
 
@@ -113,40 +155,54 @@ def main() -> None:
     report["majority"] = {"all": max(np.mean(list(gold.values())), 1 - np.mean(list(gold.values()))),
                           "clean": max(np.mean([gold[i] for i in clean]), 1 - np.mean([gold[i] for i in clean]))}
 
-    scores: dict[str, dict[str, float]] = {}
+    scores: dict[str, list[dict[str, float]]] = {}  # model -> one {case: calibrated score} per split
     for name in args.models.split(","):
         p = load(name)
         ids = [r["id"] for r in rows if r["id"] in p]
         if len(ids) < len(rows) * 0.9:
             continue  # missing or partial run: skip rather than report on a different subset
         s, y = np.array([p[i] for i in ids]), np.array([gold[i] for i in ids], float)
-        cal = cv_calibrate(s, y)
-        scores[name] = dict(zip(ids, cal))
+        runs = np.array(["#".join(i.split("#")[:2]) for i in ids])
+        repos = np.array([repo[i] for i in ids])
+        cals = [cv_calibrate(s, y, runs, seed=k) for k in range(SPLITS)]
+        unseen = cv_calibrate(s, y, repos, folds=len(set(repos)))
+        scores[name] = [dict(zip(ids, c)) for c in cals]
         m_clean = [k for k, i in enumerate(ids) if i in clean]
         by_repo = defaultdict(list)
         for k, i in enumerate(ids):
             by_repo[repo[i]].append(k)
         report["models"][name] = {
-            "raw": metrics(s, y), "calibrated": metrics(cal, y),
-            "clean": metrics(cal[m_clean], y[m_clean]),
-            "selective": selective(cal, y),
-            "cost": cost_policy(cal, y, args.rerun_cost, args.human_cost, args.delay_cost),
-            "cost_sensitivity": {str(h): cost_policy(cal, y, args.rerun_cost, h, args.delay_cost) for h in (5, 15, 30, 60)},
+            "raw": metrics(s, y), "calibrated": average([metrics(c, y) for c in cals]),
+            "unseen_repo": metrics(unseen, y),
+            "clean": average([metrics(c[m_clean], y[m_clean]) for c in cals]),
+            "selective": average([selective(c, y) for c in cals]),
+            "cost": average([cost_policy(c, y, args.rerun_cost, args.human_cost, args.delay_cost) for c in cals]),
+            "cost_sensitivity": {str(h): average([cost_policy(c, y, args.rerun_cost, h, args.delay_cost) for c in cals]) for h in (5, 15, 30, 60)},
             "by_repo": {r: {"n": len(ks), "majority": float(max(y[ks].mean(), 1 - y[ks].mean())),
-                            "accuracy": float(np.mean((cal[ks] >= 0.5) == y[ks]))} for r, ks in sorted(by_repo.items())},
+                            "accuracy": float(np.mean([(c[ks] >= 0.5) == y[ks] for c in cals]))} for r, ks in sorted(by_repo.items())},
         }
+
+        if name == "llm" and len(ids) == len(rows):
+            answers = {i: Answer.model_validate(a) for i, a in load_answers(name).items()}
+            report["live_policy"] = {
+                "as_configured": live_policy(rows, answers, cals, y, None),
+                **{f"rerun_above_{t}": live_policy(rows, answers, cals, y, t) for t in (0.7, 0.8, 0.9)},
+                "rerun_above_0.7_unseen_repo": live_policy(rows, answers, [unseen], y, 0.7)}
 
     # 5. agreement: a decision model and the LLM both confident and on the same side -> decide; else human
     pairs = {}
     for dm in ("kev-split", "kev"):
         if dm in scores and "llm" in scores:
-            ids = [i for i in scores["llm"] if i in scores[dm]]
-            a, b = np.array([scores[dm][i] for i in ids]), np.array([scores["llm"][i] for i in ids])
+            ids = [i for i in scores["llm"][0] if i in scores[dm][0]]
             y = np.array([gold[i] for i in ids], float)
             for t in (0.5, 0.6, 0.7):
-                agree = ((a >= t) & (b >= t)) | ((a <= 1 - t) & (b <= 1 - t))
-                pairs[f"{dm}+llm@{t}"] = {"decided": int(agree.sum()), "coverage": float(agree.mean()),
-                                          "accuracy": float(np.mean((b[agree] >= 0.5) == y[agree])) if agree.any() else None}
+                per_split = []
+                for sa, sb in zip(scores[dm], scores["llm"]):
+                    a, b = np.array([sa[i] for i in ids]), np.array([sb[i] for i in ids])
+                    agree = ((a >= t) & (b >= t)) | ((a <= 1 - t) & (b <= 1 - t))
+                    per_split.append({"decided": int(agree.sum()), "coverage": float(agree.mean()),
+                                      "accuracy": float(np.mean((b[agree] >= 0.5) == y[agree])) if agree.any() else None})
+                pairs[f"{dm}+llm@{t}"] = average(per_split)
     report["agreement"] = pairs
     (ROOT / "data/experiments.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
 
@@ -155,10 +211,13 @@ def main() -> None:
     for name, m in report["models"].items():
         r, c, cl, cost = m["raw"], m["calibrated"], m["clean"], m["cost"]
         print(f"{name:13} acc {r['accuracy']:.3f}->{c['accuracy']:.3f}  auroc {r['auroc']:.3f}  "
-              f"ece {r['ece']:.3f}->{c['ece']:.3f}  clean acc {cl['accuracy']:.3f}  "
+              f"ece {r['ece']:.3f}->{c['ece']:.3f}  unseen repo acc {m['unseen_repo']['accuracy']:.3f}  clean acc {cl['accuracy']:.3f}  "
               f"cost {cost['model']:.0f} (human {cost['always_human']:.0f}, rerun {cost['always_rerun']:.0f}, oracle {cost['oracle']:.0f})")
+    for k, v in report.get("live_policy", {}).items():
+        print(f"live policy {k}: reruns {v['rerun']:.0f} ({v['rerun_fixed_it']:.1%} fixed), "
+              f"to a person {v['to_human']:.0f} (a rerun would have fixed {v['to_human_rerun_would_fix']:.0f})")
     for k, v in pairs.items():
-        print(f"agreement {k}: decides {v['decided']} ({v['coverage']:.0%}), accuracy {v['accuracy']}")
+        print(f"agreement {k}: decides {v['decided']:.0f} ({v['coverage']:.0%}), accuracy {v['accuracy']}")
 
 
 if __name__ == "__main__":

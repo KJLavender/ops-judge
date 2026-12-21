@@ -23,7 +23,8 @@ def plan_action(d: Decision, is_fork_pr: bool, already_rerun: bool) -> Action:
             return Action("comment_pr", "looks flaky, but fork PRs are never auto-rerun (log content is author-controlled)")
         if already_rerun:
             return Action("comment_pr", "already rerun once; not rerunning again")
-        return Action("rerun", f"flaky_test with confidence {d.confidence:.2f}")
+        return Action("rerun", f"{d.confidence:.0%} chance that a rerun fixes it" if d.basis == "rerun_fixes_it"
+                      else f"flaky_test with confidence {d.confidence:.2f}")
     if cls == "code_bug":
         return Action("comment_pr", "code_bug: posting key error lines and overlapping files")
     if cls == "infrastructure" and not is_fork_pr and not already_rerun:

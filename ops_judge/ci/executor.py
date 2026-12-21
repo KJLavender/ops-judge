@@ -66,7 +66,10 @@ def comment_body(ctx: Context, action: Action, rerun_ok: bool = True) -> str:
     verdict = d["decision"] if d["status"] == "decided" else "not sure"
     lines = [MARKER.format(run_id=ctx.run_id, job=ctx.job),
              f"**ops-judge** looked at the failed job [`{ctx.job}`]({ctx.job_url}): **{verdict}**"
-             + (f" (confidence {d['confidence']:.2f}, decided by {d['decided_by']})" if d["status"] == "decided" else ""),
+             + ("" if d["status"] != "decided" else
+                f" as the likeliest cause ({d['confidence']:.0%} chance that a rerun fixes it, decided by {d['decided_by']})"
+                if d.get("basis") == "rerun_fixes_it" else
+                f" (confidence {d['confidence']:.2f}, decided by {d['decided_by']})"),
              ""]
     if s.get("first_error_line"):
         lines += ["First error:", "```", s["first_error_line"][:300], "```"]

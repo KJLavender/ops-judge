@@ -20,6 +20,9 @@ inputs:
   act:
     description: Actually rerun / comment / notify. Set to "false" for a dry run.
     default: "true"
+  rerun-above:
+    description: When no single cause is certain, still rerun if the calibrated chance that a rerun fixes it is at least this (e.g. "0.7"). Empty = off, such cases go to a person.
+    default: ""
   extra-args:
     description: Extra arguments for `ops-judge triage`, e.g. "--no-context".
     default: ""
@@ -44,7 +47,23 @@ runs:
         CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-oauth-token }}
         TYPESAFE_API_KEY: ${{ inputs.typesafe-api-key }}
         OPSJUDGE_NOTIFY_WEBHOOK: ${{ inputs.notify-webhook }}
+        OPSJUDGE_DB: ${{ runner.temp }}/ops-judge/triage.sqlite
         RUN_URL: ${{ inputs.run-url }}
+        RERUN_ABOVE: ${{ inputs.rerun-above }}
+        EXTRA_ARGS: ${{ inputs.extra-args }}
         MODE: ${{ inputs.act == 'true' && '--act' || '--dry-run' }}
         NO_COLOR: "1"
-      run: ops-judge triage "$RUN_URL" $MODE ${{ inputs.extra-args }} | tee -a "$GITHUB_STEP_SUMMARY"
+      run: |
+        args=("$RUN_URL" "$MODE")
+        if [ -n "$RERUN_ABOVE" ]; then args+=(--rerun-above "$RERUN_ABOVE"); fi
+        # EXTRA_ARGS is unquoted on purpose: it holds several arguments.
+        ops-judge triage "${args[@]}" $EXTRA_ARGS | tee -a "$GITHUB_STEP_SUMMARY"
+    # The runner is thrown away afterwards; this keeps the audit log and the cases waiting for a person.
+    - name: Keep the audit log and review queue
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: ops-judge-audit
+        path: ${{ runner.temp }}/ops-judge/triage.sqlite
+        if-no-files-found: ignore
+        overwrite: true

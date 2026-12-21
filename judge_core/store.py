@@ -82,6 +82,26 @@ class Store:
         return [dict(r) for r in self.db.execute(sql + " ORDER BY id", args).fetchall()]
 
     @_locked
+    def queue_item(self, item_id: int) -> dict | None:
+        row = self.db.execute("SELECT * FROM review_queue WHERE id=?", (item_id,)).fetchone()
+        return dict(row) if row else None
+
+    @_locked
+    def import_queue(self, path: str | Path) -> int:
+        """Copy review items from another database (e.g. one uploaded by a CI run). Items already here are kept
+        as they are, labels included. Returns how many were new."""
+        cols = "ts, policy_id, input_hash, state, question, context, status, label, labeled_at"
+        src = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            rows = src.execute(f"SELECT {cols} FROM review_queue ORDER BY id").fetchall()
+        finally:
+            src.close()
+        before = self.db.total_changes
+        self.db.executemany(f"INSERT OR IGNORE INTO review_queue ({cols}) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+        self.db.commit()
+        return self.db.total_changes - before
+
+    @_locked
     def label(self, item_id: int, label: Any) -> None:
         self.db.execute("UPDATE review_queue SET status='labeled', label=?, labeled_at=? WHERE id=?",
                         (json.dumps(label, ensure_ascii=False), time.time(), item_id))
