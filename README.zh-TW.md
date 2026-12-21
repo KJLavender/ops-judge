@@ -196,7 +196,7 @@ ops-judge review export > labels.jsonl                 # 已回答的案例，�
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest                      # 96 個測試，不連網
+python -m pytest                      # 100 個測試，不連網
 
 ops-judge triage <run 網址>            # 需要已登入的 gh CLI
 ops-judge triage <run 網址> --jev http://127.0.0.1:8094/v1/systemone   # 加上本機的 decision model

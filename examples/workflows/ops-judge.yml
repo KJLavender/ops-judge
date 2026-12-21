@@ -17,7 +17,7 @@ jobs:
     if: github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     steps:
-      - uses: KJLavender/ops-judge@v0.1.0
+      - uses: KJLavender/ops-judge@v0.1.1
         with:
           claude-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}   # optional: `claude setup-token`
           # typesafe-api-key: ${{ secrets.TYPESAFE_API_KEY }}

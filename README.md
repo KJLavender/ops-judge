@@ -196,7 +196,7 @@ You need Python 3.11+.
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest                      # 96 tests, no network
+python -m pytest                      # 100 tests, no network
 
 ops-judge triage <run-url>            # needs an authenticated gh CLI
 ops-judge triage <run-url> --jev http://127.0.0.1:8094/v1/systemone   # add a local decision model

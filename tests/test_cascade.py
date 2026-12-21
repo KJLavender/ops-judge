@@ -134,3 +134,16 @@ def test_split_judge_combines_two_yes_no_questions():
     assert [q.key for q in inner.requests[0].questions] == ["environment_caused", "intermittent"]
     assert res.answers["ci_failure_class"].value == pytest.approx(0.7)
     assert res.raw == {"environment_caused": 0.2, "intermittent": 0.7}
+
+
+@pytest.mark.parametrize("excerpt,hit", [
+    ("E   OSError: [Errno 28] No space left on device", True),
+    ("##[error]ENOSPC: no space left on device, write", True),
+    ('    def test_x():\n>       raise OSError(errno.ENOSPC, "x")\nE       OSError: [Errno 28] No space left on device', True),
+    # The test's own source mentions it; what failed is an assertion.
+    ('        raise OSError("No space left on device")\n>       assert mode != "ENOSPC"\nE       AssertionError', False),
+])
+def test_disk_rule_ignores_echoed_source(excerpt, hit):
+    c, _, _ = ci_cascade(llm_ans=choice("code_bug", 0.9))
+    d = c.run({"error_excerpt": excerpt})["ci_failure_class"]
+    assert (d.decided_by == "rule") is hit
