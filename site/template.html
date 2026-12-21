@@ -175,12 +175,12 @@ const f3 = (x) => x == null || Number.isNaN(x) ? "—" : x.toFixed(3);
 const T = {
   en: {
     lead: "A calibrated, auditable judgment layer for CI failures: <b>should this failed job just be rerun, or does a human need to look?</b> Cheap deterministic rules and a small decision model answer first; only the gray zone escalates to an LLM, then to a person.",
-    t_cases: "real CI failures", t_repos: "public repos", t_best: "best calibrated accuracy · always rerun:", t_cascade: "decided before the LLM",
+    t_cases: "real CI failures", t_repos: "public repos", t_best: "LLM accuracy, calibrated · always rerun:", t_cascade: "decided before the LLM",
     h_how: "How it works",
     p: [["GitHub Actions failure", "run + failed job logs"], ["Preprocess", "cut post-job noise, ##[error] annotation, infra/env signals"],
         ["History facts", "pass rate on main, failures fixed by rerun, error seen before (past 14 days only)"],
         ["Rule", "regex: disk full, spot reclaim, runner lost"], ["Decision model", "Kev-4B / Jev: typed answer + probabilities"],
-        ["LLM", "only the gray zone"], ["Human queue", "still unsure → review, label feeds back"], ["Action", "rerun · comment on PR · notify platform"]],
+        ["LLM", "only the gray zone"], ["Human queue", "still unsure → a person answers"], ["Action", "rerun · comment on PR · notify platform"]],
     how_note: "Every tier returns a probability distribution; per-policy thresholds decide whether to stop or escalate. flaky_test needs 0.85 (it triggers an automatic rerun), unknown always escalates, fork PRs are never auto-rerun. Every decision is written to a SQLite audit log.",
     h_results: "Results",
     results_q: "Task: at the moment a job fails, predict whether a plain rerun will fix it. Ground truth comes from what actually happened on GitHub (attempt 1 failed → a later attempt passed or not).",
@@ -189,13 +189,15 @@ const T = {
     h_cases: "Case explorer",
     h_exp: "Improvements tried",
     x_sel: "1 · Answer only when sure", x_sel_p: "The model (LLM, all facts, calibrated) only answers when it is at least this sure; everything else goes to a person.",
-    x_th: "Must be at least", x_ans: "Answers", x_acc: "Correct",
-    x_cal: "2 · Make “how sure” honest (calibration)", x_cal_p: "Calibration error: when a model says “80% sure”, how far is it from being right 80% of the time? Fixed with known answers, checked on cases the fix never saw (5-fold).",
+    x_th: "Must be at least", x_ans: "Answers", x_acc: "Correct", x_ref: "Always rerun, same cases",
+    x_live: "4 · What the tool does with these cases", x_live_p: "As configured, most cases go to a person because no single cause is certain enough. <code>--rerun-above 0.7</code> also reruns a case when the calibrated chance that a rerun fixes it is at least 70%.",
+    x_set: "Setting", x_def: "default", x_unseen: "unseen repos", x_rr: "Rerun", x_rrok: "Rerun fixed it", x_hum: "To a person",
+    x_cal: "2 · Make “how sure” honest (calibration)", x_cal_p: "Calibration error: when a model says “80% sure”, how far is it from being right 80% of the time? Fixed with known answers, checked on runs the fix never saw (5-fold, average of 20 random splits).",
     x_model: "Model", x_before: "Before", x_after: "After",
     x_cost: "3 · Decide by cost, not accuracy", x_cost_p: "Minutes spent on all failures. A rerun costs ~1 min; a person investigating costs the minutes below; a useless rerun delays the person by 5 min.",
     x_hc: "Person needs (min)", x_human: "Always ask a person", x_rerun: "Always rerun", x_ours: "Model decides", x_best: "Perfect knowledge",
     x_agree: "5 · Two models must agree", x_agree_p: "Decide only when the decision model and the LLM are both sure and agree; otherwise ask a person.",
-    x_pair: "Pair", x_dec: "Decided", x_clean: "6 · More data, cleaner answers", x_clean_p: "Cases from 8 repos. Labels are per job: 20 cases first marked “rerun did not help” had actually passed on rerun (a sibling job kept the run red) and were corrected.",
+    x_pair: "Pair", x_dec: "Decided", x_clean: "6 · More data, cleaner answers", x_clean_p: "Cases from 14 repos. Labels are per job: 23 cases first marked “rerun did not help” had actually passed on rerun (a sibling job kept the run red) and were corrected.",
     x_repo: "Repo", x_n: "Cases", x_base: "Always guess the majority",
     cases_note: "Every case is a real failed job. The decision is made from the facts below only; the outcome is revealed afterwards.",
     search: "Search error text, repo, job…",
@@ -211,22 +213,23 @@ const T = {
       "<b>“Rerun passed” ≠ “flaky test”.</b> Many failures were AWS spot-instance reclaims (infrastructure). The question is really “transient vs persistent”, so that is what is scored.",
       "<b>Preprocessing decides the outcome.</b> Post-job cleanup output buried the real error; cutting at the failed step and preferring GitHub’s <code>##[error]</code> annotation (and pytest’s <code>E</code> line) shrank the excerpt from 121 to 46 lines.",
       "<b>No leakage.</b> The rerun result is the label, so it is never an input; history, other branches and incidents only count evidence from before the failure.",
-      "<b>Calibration was the biggest win.</b> Fitting “how sure” on known outcomes (checked on cases the fit never saw) cut calibration error from 0.26 to 0.03 and lifted the LLM from 63% to 84%; the small Kev-4B reached 81%.",
-      "<b>Answer only when sure:</b> above 90% confidence the LLM answers 36% of failures and is right 91% of the time; above 80%, 69% of failures at 88%. The rest go to a person.",
+      "<b>Calibration was the biggest win.</b> Fitting “how sure” on known outcomes (checked on runs the fit never saw) cut calibration error from 0.26 to 0.04 and lifted the LLM from 63% to 83%, against 80.5% for always rerunning. On repos the fit never saw it is 82%, so the lead is small. An earlier version of this page said 84%, which came from one lucky split.",
+      "<b>Answer only when sure:</b> above 90% confidence the LLM answers 35% of failures and is right 91% of the time. Always rerunning those same cases would be right 86% of the time, so part of that is easy cases.",
       "<b>Several ideas did not work, and that is reported:</b> extra context facts (failing test history, other branches, GitHub incidents, changed lines) moved AUROC only 0.729 → 0.736; splitting the question into two yes/no questions made both models worse.",
-      "<b>Cost changes the picture.</b> If a person needs 15 minutes per failure, “always rerun” is already close to optimal and the model saves ~3%; at 5 minutes it saves ~9%. The model helps where failures have mixed causes (airflow, sveltejs/kit, ruff, sentry-python) and adds little where nearly everything is transient.",
+      "<b>Cost changes the picture.</b> If a person needs 15 minutes per failure, “always rerun” is already close to optimal and the model saves ~3%; at 5 minutes it saves ~9%. The model helps where failures have mixed causes (sveltejs/kit, ruff, a little on airflow) and adds little where nearly everything is transient.",
+      "<b>The sample is biased.</b> It only contains failures that someone chose to rerun. Among all CI failures, fewer would be fixed by a rerun than the 80.5% here.",
     ],
     footer: "Data: public GitHub Actions runs from 14 repos (logs as published by GitHub). Built with scripts/build_site.py.",
     tier: {rule: "Rule", kev: "Kev-4B", llm: "LLM", human: "Human"},
   },
   zh: {
     lead: "給 CI 失敗用的判斷層，信心經過校準、每次決策都可稽核：<b>這個失敗的 job 重跑就好，還是需要人看？</b>先用便宜的確定性規則和小型 decision model 判斷，只有灰色地帶才交給 LLM，最後才交給人。",
-    t_cases: "筆真實 CI 失敗", t_repos: "個公開 repo", t_best: "最佳修正後準確率・全部重跑：", t_cascade: "在 LLM 之前就判定",
+    t_cases: "筆真實 CI 失敗", t_repos: "個公開 repo", t_best: "LLM 修正後準確率・全部重跑：", t_cascade: "在 LLM 之前就判定",
     h_how: "運作方式",
     p: [["GitHub Actions 失敗", "run＋失敗 job 的 log"], ["前處理", "截掉 cleanup 雜訊、取 ##[error] 標註、基礎設施／環境訊號"],
         ["歷史事實", "main 成功率、被重跑救回的次數、錯誤是否出現過（只看過去 14 天）"],
         ["規則", "regex：磁碟滿、Spot 回收、runner 斷線"], ["Decision model", "Kev-4B／Jev：固定型別的答案＋機率"],
-        ["LLM", "只處理灰色地帶"], ["人工佇列", "仍不確定 → 人工審核，標註回收"], ["動作", "重跑・PR 留言・通知平台團隊"]],
+        ["LLM", "只處理灰色地帶"], ["人工佇列", "仍不確定 → 由人回答"], ["動作", "重跑・PR 留言・通知平台團隊"]],
     how_note: "每一層都回傳機率分布，由各 policy 的閾值決定停下或往上送。flaky_test 要 0.85（因為會觸發自動重跑），unknown 一律往上送，fork PR 永遠不自動重跑。每個決策都寫進 SQLite 稽核紀錄。",
     h_results: "結果",
     results_q: "任務：在 job 失敗的當下，預測「直接重跑能不能解決」。標準答案來自 GitHub 上實際發生的事（第 1 次失敗 → 之後的重跑有沒有通過）。",
@@ -235,13 +238,15 @@ const T = {
     h_cases: "案例瀏覽",
     h_exp: "改進實驗",
     x_sel: "1・有把握才回答", x_sel_p: "模型（LLM、全部線索、修正過把握程度）只在把握至少到這個程度時才回答，其餘交給人。",
-    x_th: "把握至少", x_ans: "回答題數", x_acc: "答對率",
-    x_cal: "2・讓「幾成把握」變可信（校準）", x_cal_p: "校準誤差：模型說「八成把握」時，實際上離「八成會對」差多少。用已知答案修正，再拿修正時沒看過的題目檢查（5-fold）。",
+    x_th: "把握至少", x_ans: "回答題數", x_acc: "答對率", x_ref: "同一批題目全部重跑",
+    x_live: "4・工具實際會怎麼處理這些題目", x_live_p: "照預設值，大部分題目會因為沒有哪個原因夠確定而交給人。加上 <code>--rerun-above 0.7</code> 後，只要校準過的「重跑會好」機率達到 70%，也會自動重跑。",
+    x_set: "設定", x_def: "預設", x_unseen: "沒看過的 repo", x_rr: "自動重跑", x_rrok: "重跑後真的好了", x_hum: "交給人",
+    x_cal: "2・讓「幾成把握」變可信（校準）", x_cal_p: "校準誤差：模型說「八成把握」時，實際上離「八成會對」差多少。用已知答案修正，再拿修正時沒看過的 run 檢查（5-fold，20 種隨機切法的平均）。",
     x_model: "模型", x_before: "修正前", x_after: "修正後",
     x_cost: "3・用代價決定，而不是正確率", x_cost_p: "處理全部失敗總共花多少分鐘。重跑一次約 1 分鐘；人工查一次的分鐘數如下；白重跑會讓人晚 5 分鐘開始查。",
     x_hc: "人工查一次（分鐘）", x_human: "全部交給人", x_rerun: "全部直接重跑", x_ours: "模型決定", x_best: "完美預知",
     x_agree: "5・兩個模型意見一致才判", x_agree_p: "只有 decision model 和 LLM 都有把握、而且意見一致時才自己判，否則交給人。",
-    x_pair: "組合", x_dec: "自己判了", x_clean: "6・更多題目、更乾淨的答案", x_clean_p: "題目來自 8 個專案。答案以單一 job 為準：有 20 題原本標成「重跑也沒用」，其實這個 job 重跑就好了（是同一個 run 裡別的 job 還在失敗），已經改正。",
+    x_pair: "組合", x_dec: "自己判了", x_clean: "6・更多題目、更乾淨的答案", x_clean_p: "題目來自 14 個專案。答案以單一 job 為準：有 23 題原本標成「重跑也沒用」，其實這個 job 重跑就好了（是同一個 run 裡別的 job 還在失敗），已經改正。",
     x_repo: "專案", x_n: "題數", x_base: "全部猜多數那一邊",
     cases_note: "每一筆都是真實失敗的 job。判斷只根據下面的事實，實際結果在判斷之後才揭曉。",
     search: "搜尋錯誤訊息、repo、job…",
@@ -257,10 +262,11 @@ const T = {
       "<b>「重跑後通過」不等於「flaky test」。</b>很多失敗其實是 AWS Spot 機器被回收（基礎設施問題）。問題的本質是「暫時性 vs 持續性」，所以評分也照這個來。",
       "<b>前處理決定結果。</b>失敗之後的 cleanup 輸出把真正的錯誤擠掉了；在失敗步驟截斷、優先採用 GitHub 的 <code>##[error]</code> 標註（和 pytest 的 <code>E</code> 行）後，錯誤段落從 121 行降到 46 行。",
       "<b>不洩漏答案。</b>重跑結果就是答案，所以絕不當輸入；歷史、其他分支、GitHub 故障都只看失敗之前的資料。",
-      "<b>最大的進步來自「校準」。</b>用已知答案修正「幾成把握」（再用修正時沒看過的題目檢查），校準誤差從 0.26 降到 0.03，LLM 從 63 分變成 84 分；小模型 Kev-4B 也到 81 分。",
-      "<b>有把握才回答：</b>把握 90% 以上時，LLM 回答 36% 的失敗、答對 91%；80% 以上時回答 69%、答對 88%。其餘交給人。",
+      "<b>最大的進步來自「校準」。</b>用已知答案修正「幾成把握」（再用修正時沒看過的 run 檢查），校準誤差從 0.26 降到 0.04，LLM 從 63% 變成 83%，而一律重跑是 80.5%。換成修正時沒看過的 repo 則是 82%，所以領先不多。這一頁之前寫 84%，那是剛好切到有利的一次。",
+      "<b>有把握才回答：</b>把握 90% 以上時，LLM 回答 35% 的失敗、答對 91%。但同一批題目全部重跑也有 86%，所以有一部分只是題目比較簡單。",
       "<b>有些點子沒用，也照實寫出來：</b>額外的線索（失敗測試的歷史、其他分支、GitHub 故障、修改的程式行）只讓 AUROC 從 0.729 變 0.736；把問題拆成兩個是非題，兩個模型都變差。",
-      "<b>算成本之後，結論會變。</b>如果工程師查一次要 15 分鐘，「全部直接重跑」已經接近最佳，模型只省約 3%；查一次 5 分鐘時省約 9%。模型在失敗原因多元的專案（airflow、sveltejs/kit、ruff、sentry-python）有幫助，在幾乎都是暫時性失敗的專案加分有限。",
+      "<b>算成本之後，結論會變。</b>如果工程師查一次要 15 分鐘，「全部直接重跑」已經接近最佳，模型只省約 3%；查一次 5 分鐘時省約 9%。模型在失敗原因多元的專案有幫助（sveltejs/kit、ruff，airflow 只有一點），在幾乎都是暫時性失敗的專案加分有限。",
+      "<b>樣本有偏差。</b>這裡只收「有人選擇重跑」的失敗。在所有 CI 失敗裡，重跑就會好的比例會比這裡的 80.5% 低。",
     ],
     footer: "資料：14 個專案的公開 GitHub Actions run（log 為 GitHub 公開內容）。由 scripts/build_site.py 產生。",
     tier: {rule: "規則", kev: "Kev-4B", llm: "LLM", human: "人工"},
@@ -277,7 +283,7 @@ function renderStatic() {
   $("#q").placeholder = t.search;
 
   const X = S.experiments;
-  const bestCal = X ? Math.max(...Object.values(X.models).map((m) => m.calibrated.accuracy)) : null;
+  const bestCal = X && X.models.llm ? X.models.llm.calibrated.accuracy : null;
   const early = S.cascade.tiers.rule + S.cascade.tiers.kev;
   $("#tiles").innerHTML = [[S.n_raw + " → " + S.n, t.t_cases], [S.repos.length, t.t_repos], [pct(bestCal), `${t.t_best} ${X ? pct(X.majority.all) : "—"}`],
     [pct(early / S.n), t.t_cascade]].map(([v, k]) => `<div class="card tile"><div class="v">${v}</div><div class="k">${k}</div></div>`).join("");
@@ -314,15 +320,18 @@ function renderExperiments() {
   const M = X.models, best = M.llm || Object.values(M)[0];
   const row = (cells) => `<tr>${cells.map((c, i) => `<td class="${i ? "num" : ""}">${c}</td>`).join("")}</tr>`;
   const head = (cells) => `<thead><tr>${cells.map((c, i) => `<th class="${i ? "num" : ""}">${c}</th>`).join("")}</tr></thead>`;
-  const sel = best.selective.map((r) => row([Math.round(r.threshold * 100) + "%", `${r.answered} (${pct(r.coverage)})`, pct(r.accuracy)])).join("");
+  const sel = best.selective.map((r) => row([Math.round(r.threshold * 100) + "%", `${Math.round(r.answered)} (${pct(r.coverage)})`, pct(r.accuracy), pct(r.always_rerun)])).join("");
   const cal = Object.entries(M).map(([k, m]) => row([esc(k), f3(m.raw.ece), f3(m.calibrated.ece)])).join("");
   const cost = Object.entries(best.cost_sensitivity).map(([h, c]) => row([h, Math.round(c.always_human), Math.round(c.always_rerun), Math.round(c.model), Math.round(c.oracle)])).join("");
-  const agree = Object.entries(X.agreement || {}).map(([k, v]) => row([esc(k), `${v.decided} (${pct(v.coverage)})`, pct(v.accuracy)])).join("");
+  const agree = Object.entries(X.agreement || {}).map(([k, v]) => row([esc(k), `${Math.round(v.decided)} (${pct(v.coverage)})`, pct(v.accuracy)])).join("");
   const repos = Object.entries(best.by_repo).map(([r, v]) => row([esc(r), v.n, pct(v.majority), pct(v.accuracy)])).join("");
+  const setting = (k) => k === "as_configured" ? t.x_def : esc(k.replace("rerun_above_", "").replace("_unseen_repo", "")) + (k.endsWith("unseen_repo") ? ` (${t.x_unseen})` : "");
+  const live = Object.entries(X.live_policy || {}).map(([k, v]) => row([setting(k), Math.round(v.rerun), pct(v.rerun_fixed_it), Math.round(v.to_human)])).join("");
   $("#exp").innerHTML = `<div class="expgrid">
-    <div class="card"><h3>${t.x_sel}</h3><p>${t.x_sel_p}</p><div class="tablewrap"><table>${head([t.x_th, t.x_ans, t.x_acc])}<tbody>${sel}</tbody></table></div></div>
+    <div class="card"><h3>${t.x_sel}</h3><p>${t.x_sel_p}</p><div class="tablewrap"><table>${head([t.x_th, t.x_ans, t.x_acc, t.x_ref])}<tbody>${sel}</tbody></table></div></div>
     <div class="card"><h3>${t.x_cal}</h3><p>${t.x_cal_p}</p><table>${head([t.x_model, t.x_before, t.x_after])}<tbody>${cal}</tbody></table></div>
     <div class="card"><h3>${t.x_cost}</h3><p>${t.x_cost_p}</p><div class="tablewrap"><table>${head([t.x_hc, t.x_human, t.x_rerun, t.x_ours, t.x_best])}<tbody>${cost}</tbody></table></div></div>
+    ${live ? `<div class="card"><h3>${t.x_live}</h3><p>${t.x_live_p}</p><div class="tablewrap"><table>${head([t.x_set, t.x_rr, t.x_rrok, t.x_hum])}<tbody>${live}</tbody></table></div></div>` : ""}
     ${agree ? `<div class="card"><h3>${t.x_agree}</h3><p>${t.x_agree_p}</p><table>${head([t.x_pair, t.x_dec, t.x_acc])}<tbody>${agree}</tbody></table></div>` : ""}
     <div class="card"><h3>${t.x_clean}</h3><p>${t.x_clean_p} (${X.n_clean}/${X.n})</p><div class="tablewrap"><table>${head([t.x_repo, t.x_n, t.x_base, t.x_acc])}<tbody>${repos}</tbody></table></div></div>
   </div>`;

@@ -36,7 +36,18 @@ $ ops-judge triage https://github.com/sveltejs/kit/actions/runs/40762220138
   what actually happened: attempt 2 concluded success (the decision above did not see this)
 ```
 
-LLM 沒把握（最高分只有 0.30），所以它沒有硬猜，而是交給人。實際上重跑就好了。門檻設低一點就能接住這一筆，至於門檻要怎麼設，正是下面評估主要在處理的問題。
+LLM 沒把握（最高分只有 0.30），所以它沒有硬猜，而是交給人。實際上重跑就好了。
+
+加上 `--rerun-above 0.7` 之後，ops-judge 會多問一個比較簡單的問題：不管原因是什麼，重跑會不會好？同一個 run（另外一次執行，LLM 每次給的數字會有點不同）：
+
+```
+  llm    flaky_test      ███████████········· 0.53  escalate
+         code_bug 0.20   unknown 0.16
+         P(rerun fixes it) 0.55 raw, 0.86 calibrated  accept
+  action: rerun — 86% chance that a rerun fixes it
+```
+
+這個選項預設是關的。打開之後差多少、代價是什麼，寫在下面的評估。
 
 ## 怎麼判斷
 
@@ -46,7 +57,8 @@ LLM 沒把握（最高分只有 0.30），所以它沒有硬猜，而是交給�
 
 decision model 是一種小模型：回答選擇題，並替每個選項給一個機率。Jev 是 TypeSafe 提供的雲端版，Kev-4B 是可以自己跑的開源版。每一層回傳的都是每個答案的機率，不只是一個標籤。門檻寫在 YAML（`policies/ci.yaml`）：
 
-- `flaky_test` 要 0.85 才採用，因為它會觸發自動重跑。
+- `flaky_test` 要 0.85 才採用，其他原因要 0.7。判成 `flaky_test` 和 `infrastructure` 時會自動重跑。
+- 加上 `--rerun-above P` 時，就算沒有哪個原因夠確定，只要校準過的「重跑會好」機率達到 P，還是會重跑。
 - `unknown` 一律往上一層送。
 - 來自 fork 的 PR 永遠不自動重跑，因為任何人都能在 fork 的 log 裡塞文字。
 
@@ -58,23 +70,37 @@ decision model 是一種小模型：回答選擇題，並替每個選項給一�
 
 我拿 GitHub 自己的重跑紀錄當答案：一個 job 失敗後，有人按了重跑，如果過了，就代表重跑可以解決；如果又失敗，就代表不行。這樣從 14 個專案收到 447 個失敗的 job，去重後剩 287 題，專案包括 airflow、deno、sveltejs/kit、vue、cpython、ruff、sentry-python、k6、pydantic、electron/forge、superset、TypeScript、transformers、langchain。判斷時只看得到重跑之前就存在的資料。
 
-「校準」是指把模型說的把握程度，調整成跟它實際答對的比例一致：用已知結果去擬合，再拿擬合時沒看過的題目檢查。
+「校準」是指把模型說的把握程度，調整成跟它實際答對的比例一致。做法是用已知結果去擬合，再拿擬合時沒看過的 run 檢查，數字是 20 種隨機切法的平均。
 
 | | 準確率 |
 |---|---|
 | 一律回答「重跑」 | 80.5% |
 | LLM，直接用它給的機率 | 63.1% |
-| LLM，校準後 | 84.3% |
-| Kev-4B（在自己電腦上跑），校準後 | 80.8% |
-| LLM 校準後，把握 90% 以上才回答 | 處理 36% 的失敗、答對 91.3%，其餘交給人 |
+| LLM，校準後 | 82.9% |
+| LLM，只用其他 repo 校準 | 81.9% |
+| Kev-4B（在自己電腦上跑），校準後 | 80.3% |
+
+也就是說，LLM 只比「一律重跑」高大約兩個百分點；換成沒看過的 repo，領先幅度小到不能確定是真的。它有九成以上把握時，答對 91%，涵蓋 35% 的失敗；但同一批失敗全部重跑，也有 86% 會好。
+
+不過準確率不是全部。下面是工具實際會怎麼處理這 287 題：
+
+| | 自動重跑 | 其中重跑後真的好了 | 交給人 |
+|---|---|---|---|
+| 預設 | 71 | 90% | 199（其中 162 題重跑就會好） |
+| `--rerun-above 0.7` | 249 | 86% | 21 |
+| `--rerun-above 0.7`，只用其他 repo 校準 | 251 | 84% | 19 |
+
+剩下的 17 題被判成程式錯誤或環境問題。表裡也算進了 fork 的 PR，實際上工具不會自動重跑它們。預設值比較保守，大部分都交給人。打開選項可以省掉大部分的人工，代價是大約每七次重跑有一次白跑。重跑後又失敗的，會在 PR 上補一則說明。
 
 有三件事出乎我意料：
 
-- 直接用 LLM 給的機率，比一律回答「重跑」還差。校準是效果最大的一步：63% 變 84%。
+- 直接用 LLM 給的機率，比一律回答「重跑」還差。校準是效果最大的一步：63% 變 83%。
 - 多給線索沒有幫助。我加了失敗測試自己的歷史、其他分支有沒有同樣錯誤、GitHub 當時有沒有故障、錯誤是不是落在修改的程式行。AUROC（模型把「重跑會好」的案例排在「不會好」之前的能力，0.5 等於亂猜）只從 0.729 變 0.736。把問題拆成兩個是非題，兩個模型反而都變差。
-- 值不值得跑，要看人的時間多貴。如果查一次失敗要 15 分鐘，「一律重跑」已經很接近最佳，模型只省約 3%；查一次 5 分鐘時省約 9%。在失敗原因比較雜的專案（airflow、sveltejs/kit、ruff、sentry-python）有幫助；幾乎都是偶發失敗的專案，加分有限。
+- 值不值得跑，要看人的時間多貴。如果查一次失敗要 15 分鐘，「一律重跑」已經很接近最佳，模型只省約 3%；查一次 5 分鐘時省約 9%。在失敗原因比較雜的專案有幫助（sveltejs/kit、ruff，airflow 只有一點）；幾乎都是偶發失敗的專案，加分有限。
 
 第一版的答案其實標錯了。我原本看「整個 run 重跑後有沒有過」，但一個 run 可能因為某個 job 一直紅，而另一個 job 其實重跑就好。改成看每個 job 自己最後一次的結果之後，修正了 23 題。
+
+這份 README 之前寫的是 84.3%。那個數字只來自一種隨機切法，後來我試了 50 種，它剛好是最好的那一種；而且同一個 run 的 job 可能同時出現在擬合和檢查兩邊。
 
 ## 告警
 
@@ -83,7 +109,11 @@ decision model 是一種小模型：回答選擇題，並替每個選項給一�
 - `ops-judge alerts watch`：直接輪詢 Prometheus（指標與告警系統），不需要 Alertmanager。
 - `ops-judge alerts serve`：接收 Alertmanager（Prometheus 的告警轉送元件）的 webhook。
 
-每來一個新告警，它會先把事實算好：服務的請求錯誤率和 p95 延遲（95% 的請求在這個時間內完成）、可用的副本數、還有哪些告警正在響、距離上次部署多久。接著決定去向：立刻叫人、放進摘要，或是靜音（同一個服務已經有叫過人、而且還在響的告警時）。如果沒有任何模型能做出判斷，它還是會叫人。把 `OPSJUDGE_PAGE_WEBHOOK` 設成 Slack 相容的網址，每次叫人的訊息就會貼到那裡。
+每來一個新告警，它會先把事實算好：服務的請求錯誤率和 p95 延遲（95% 的請求在這個時間內完成）、可用的副本數、還有哪些告警正在響、距離上次部署多久。接著決定去向：立刻叫人、標成 `digest`（不急），或是靜音（同一個服務已經有叫過人、而且還在響的告警時）。如果沒有任何模型能做出判斷，或是讀不到 Prometheus，它還是會叫人。一直在響的告警只會處理一次。
+
+把 `OPSJUDGE_PAGE_WEBHOOK` 設成 Slack 相容的網址，每次叫人的訊息就會貼到那裡。沒送成功的會一直重送到成功為止。`digest` 和靜音的告警只會印在畫面上、寫進稽核紀錄，目前還不會另外送給你。
+
+`watch` 連續四次連不上 Prometheus 時，會發訊息說現在沒有人在看告警。
 
 我在家裡的 k3s 叢集（輕量的 Kubernetes）上測試：跑一個小的「商店」服務，加上模擬流量和七條告警規則，注入八種故障，各跑兩輪。下面是第二輪的即時輸出：
 
@@ -126,7 +156,7 @@ CI 失敗 → ops-judge
 
 ## 用在你的 repo
 
-把 [`examples/workflows/ops-judge.yml`](examples/workflows/ops-judge.yml) 複製到 `.github/workflows/`。被監看的 workflow 失敗時，它會分析每個失敗的 job，然後照判斷結果動手：
+把 [`examples/workflows/ops-judge.yml`](examples/workflows/ops-judge.yml) 複製到 `.github/workflows/`。被監看的 workflow 失敗時，它會分析失敗的 job（前三個，可以用 `extra-args: "--max-jobs 10"` 調整），然後照判斷結果動手：
 
 - 偶發（flaky test、基礎設施）：把失敗的 job 重跑一次。
 - 環境或基礎設施問題：另外發到 `OPSJUDGE_NOTIFY_WEBHOOK`（Slack 相容），沒設定就寫進 job summary。
@@ -134,12 +164,29 @@ CI 失敗 → ops-judge
 - 判成偶發、重跑後卻又失敗的，會補一則留言，說這大概是真的問題。
 - 來自 fork 的 PR 永遠不自動重跑。
 
+設定 `rerun-above: "0.7"`，原因不明、但重跑很可能會好的失敗也會自動重跑。想先觀察它判得準不準，就先不要設。
+
 要用 LLM 那一層，請加一個 `CLAUDE_CODE_OAUTH_TOKEN` secret（用 `claude setup-token` 產生）。沒有的話只會跑規則那一層，看不清楚的就交給人。對一個看不清楚的關卡來說，這正是該有的行為。
 
 [KJLavender/ops-judge-demo](https://github.com/KJLavender/ops-judge-demo) 用兩個 PR 示範：
 
 - [#1](https://github.com/KJLavender/ops-judge-demo/pull/1)：CI 第一次執行時碰到模擬的 registry 故障。ops-judge 判為基礎設施問題（0.81），重跑後第二次就過了。
 - [#2](https://github.com/KJLavender/ops-judge-demo/pull/2)：修改把測試弄壞了。ops-judge 判為程式錯誤（0.78），在 PR 上說明原因，沒有重跑。之後有人手動重跑、又失敗了，它也沒有多留言，因為它從來沒說過這是偶發。
+
+### 它沒把握的案例
+
+每次執行都會把資料庫（稽核紀錄和還沒有答案的案例）上傳成名為 `ops-judge-audit` 的 artifact。裡面有 log 片段，看得到這個 repo 的 Actions 的人都能下載。要回答這些案例，先抓下來，再用 `ops-judge review`：
+
+```bash
+gh run download <run-id> -n ops-judge-audit -D audit   # ops-judge 那次 run，不是失敗的那次
+ops-judge review import audit/triage.sqlite            # 把待回答的案例複製到本機資料庫
+ops-judge review list
+ops-judge review show 3
+ops-judge review label 3 flaky_test
+ops-judge review export > labels.jsonl                 # 已回答的案例，可用來評估或校準
+```
+
+只有在事實和 log 片段完全相同時，你的答案才會被重複使用。它不會自己從你的答案學習。
 
 `ops-judge doctor` 會檢查 gh 是否登入、`claude` 指令在不在，以及 decision model 連不連得上。
 
@@ -149,11 +196,12 @@ CI 失敗 → ops-judge
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest                      # 59 個測試，不連網
+python -m pytest                      # 96 個測試，不連網
 
 ops-judge triage <run 網址>            # 需要已登入的 gh CLI
 ops-judge triage <run 網址> --jev http://127.0.0.1:8094/v1/systemone   # 加上本機的 decision model
 ops-judge triage <run 網址> --no-history --no-context                  # 比較快
+ops-judge triage <run 網址> --rerun-above 0.7                          # 原因不明但可能是偶發的，也重跑
 ops-judge triage <run 網址> --dry-run                                  # 只顯示 --act 會做什麼
 ops-judge triage <run 網址> --act                                      # 真的去重跑、留言、通知
 ops-judge doctor
@@ -168,6 +216,7 @@ LLM 這一層呼叫本機的 `claude` 指令，走 Claude 訂閱，不需要 API
 | `JEV_TIMEOUT` | `10` | 秒；只用 CPU 跑本機模型時要調大 |
 | `OPSJUDGE_LLM_MODEL` | `claude-sonnet-5-5` | |
 | `OPSJUDGE_LLM_EFFORT` | `medium` | |
+| `OPSJUDGE_DB` | `data/triage.sqlite` | CI 指令的稽核紀錄和待回答案例 |
 | `OPSJUDGE_NOTIFY_WEBHOOK` | | CI 通知用的 Slack 相容網址 |
 | `OPSJUDGE_PAGE_WEBHOOK` | | 告警叫人訊息用的 Slack 相容網址 |
 
@@ -179,14 +228,17 @@ python scripts/collect_context.py && python scripts/collect_history.py && python
 python scripts/build_dataset.py data/reruns.jsonl
 python scripts/eval_reruns.py --judges llm,kev@http://127.0.0.1:8094/v1/systemone
 python scripts/experiments.py
+python scripts/fit_calibrator.py      # 產生 policies/ci_calibrators.json，給 --rerun-above 用
 python scripts/build_site.py
 ```
 
 ## 限制
 
 - 雲端的 Jev 還沒跑過，因為我沒有 API key。目前用本機的 Kev-4B 代替。有兩個網址都會回應「需要 API key」：`https://api.typesafe.ai/v1/systemone` 是預設值，也是 TypeSafe 文件上的網址；另一個是 `jevtypesafeai.com`。`jv_live_…` 開頭的 key 屬於第二個。不確定手上的 key 是哪一個，就跑 `ops-judge doctor`。
+- CI 題目都是「有人選擇重跑」的失敗，所以 80.5% 會比所有失敗的實際比例高。校準也受到同樣影響：`--rerun-above` 顯示的機率，在你的 repo 上可能太樂觀。
+- 這份校準是用 `claude-sonnet-5-5`、medium effort 的答案擬合的。`OPSJUDGE_LLM_MODEL` 換成別的模型時，這個選項會自動關閉並顯示訊息。
 - 287 題 CI 和 14 個實驗告警都是小樣本，而且 CI 資料大部分來自少數幾個專案。
-- 告警實驗用 `kubectl` 注入故障，沒有用 Chaos Mesh。告警規則也假設服務有提供 `http_requests_total` 和 `http_request_duration_seconds`。
+- 告警實驗用 `kubectl` 注入故障，沒有用 Chaos Mesh。告警規則也假設服務有提供 `http_requests_total` 和 `http_request_duration_seconds`。錯誤率和延遲是以整個 namespace 計算的，所以同一個 namespace 服務很多時，單一服務的故障會被其他服務稀釋。
 
 ## 目錄
 
@@ -195,9 +247,14 @@ judge_core/           各層判斷器（規則、Jev/System One、LLM、人工�
 ops_judge/ci/         log 擷取、事實、額外線索、GitHub 存取、動作和執行
 ops_judge/alerts/     Prometheus 客戶端、告警事實、分流、監看／webhook 服務
 ops_judge/triage.py   CI 指令
+ops_judge/review.py   回答待處理的案例
 action.yml, examples/workflows/   GitHub Action
 k8s/alert-lab.yaml    告警實驗環境
-policies/             YAML policy
+policies/             YAML policy、--rerun-above 用的校準
 scripts/              資料收集、評估、實驗、網頁產生
 site/, docs/          案例瀏覽頁的模板和產生出來的網頁
 ```
+
+## 授權
+
+MIT，見 [LICENSE](LICENSE)。
