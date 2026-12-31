@@ -17,7 +17,8 @@ escalate_options: [unknown]
 fallback: [llm, human]
 fail_mode: open
 rules:
-  - regex: "No space left on device|ENOSPC"
+  # Not on indented or ">" lines: there pytest echoes source code, which may merely mention the error.
+  - regex: "^(?!>|    ).*(No space left on device|ENOSPC)"
     field: error_excerpt
     answer: infrastructure
   - regex: "interrupted the EC2 Spot instance"
