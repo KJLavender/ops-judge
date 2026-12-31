@@ -168,7 +168,7 @@ CI 失敗 → ops-judge
 
 要用 LLM 那一層，請加一個 `CLAUDE_CODE_OAUTH_TOKEN` secret（用 `claude setup-token` 產生）。沒有的話只會跑規則那一層，看不清楚的就交給人。對一個看不清楚的關卡來說，這正是該有的行為。
 
-[KJLavender/ops-judge-demo](https://github.com/KJLavender/ops-judge-demo) 用兩個 PR 示範：
+[`demo/`](demo/README.zh-TW.md) 資料夾是一個很小的專案，裡面有兩種失敗可以自己觸發。它原本是獨立的 repo [ops-judge-demo](https://github.com/KJLavender/ops-judge-demo)，那邊的兩個 PR 記錄了 ops-judge 做了什麼：
 
 - [#1](https://github.com/KJLavender/ops-judge-demo/pull/1)：CI 第一次執行時碰到模擬的 registry 故障。ops-judge 判為基礎設施問題（0.81），重跑後第二次就過了。
 - [#2](https://github.com/KJLavender/ops-judge-demo/pull/2)：修改把測試弄壞了。ops-judge 判為程式錯誤（0.78），在 PR 上說明原因，沒有重跑。之後有人手動重跑、又失敗了，它也沒有多留言，因為它從來沒說過這是偶發。
@@ -249,6 +249,7 @@ ops_judge/alerts/     Prometheus 客戶端、告警事實、分流、監看／we
 ops_judge/triage.py   CI 指令
 ops_judge/review.py   回答待處理的案例
 action.yml, examples/workflows/   GitHub Action
+demo/                 拿來試 Action 的小專案（由 .github/workflows/demo-*.yml 執行）
 k8s/alert-lab.yaml    告警實驗環境
 policies/             YAML policy、--rerun-above 用的校準
 scripts/              資料收集、評估、實驗、網頁產生

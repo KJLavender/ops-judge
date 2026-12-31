@@ -1,0 +1,24 @@
+# Tests of the small project in demo/. They are meant to be broken on purpose; see demo/README.md.
+name: demo CI
+
+on:
+  push:
+    branches: [main]
+    paths: ["demo/**", ".github/workflows/demo-ci.yml"]
+  pull_request:
+    paths: ["demo/**", ".github/workflows/demo-ci.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install pytest
+      # Run from the repository root, so paths in the stack trace match the paths of the files a PR changes.
+      - run: python -m pytest -q demo

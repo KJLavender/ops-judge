@@ -9,7 +9,7 @@ import pathlib
 
 
 def test_fetch_package_index():
-    outage = pathlib.Path("demo/registry-outage").exists()
+    outage = (pathlib.Path(__file__).parents[1] / "registry-outage").exists()
     if outage and os.environ.get("GITHUB_RUN_ATTEMPT", "1") == "1":
         raise ConnectionError(
             "HTTPSConnectionPool(host='registry.example.org', port=443): Max retries exceeded "

@@ -1,8 +1,9 @@
-name: ops-judge
+# Runs ops-judge when the demo's tests fail. The project's own CI is not watched.
+name: demo ops-judge
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [demo CI]
     types: [completed]
 
 permissions:
