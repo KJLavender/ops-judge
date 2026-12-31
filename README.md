@@ -168,7 +168,7 @@ Set `rerun-above: "0.7"` to also rerun failures whose cause is unclear but that 
 
 For the LLM tier, add a `CLAUDE_CODE_OAUTH_TOKEN` secret (create it with `claude setup-token`). Without it only the rule tier runs, and unclear cases are handed to a person, which is what you want from a gate that can't see well.
 
-[KJLavender/ops-judge-demo](https://github.com/KJLavender/ops-judge-demo) shows it on two pull requests:
+The [`demo/`](demo/README.md) folder is a tiny project with two failures you can trigger yourself. It used to be a separate repository, [ops-judge-demo](https://github.com/KJLavender/ops-judge-demo), and these two pull requests there show what ops-judge did:
 
 - In [#1](https://github.com/KJLavender/ops-judge-demo/pull/1), the first CI attempt hit a simulated registry outage. ops-judge called it infrastructure (0.81), reran it, and attempt 2 passed.
 - In [#2](https://github.com/KJLavender/ops-judge-demo/pull/2), a change broke a test. It called it a code bug (0.78), explained why on the PR, and did not rerun. When #2 was rerun by hand and failed again, it stayed quiet, because it had never called that one a flake.
@@ -249,6 +249,7 @@ ops_judge/alerts/     Prometheus client, alert facts, routing, watch / webhook s
 ops_judge/triage.py   the CI command
 ops_judge/review.py   answering the open cases
 action.yml, examples/workflows/   the GitHub Action
+demo/                 a tiny project to try the Action on (run by .github/workflows/demo-*.yml)
 k8s/alert-lab.yaml    the alert lab
 policies/             YAML policies, calibration for --rerun-above
 scripts/              data collection, evaluation, experiments, site build
