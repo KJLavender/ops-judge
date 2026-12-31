@@ -25,7 +25,7 @@ from pathlib import Path
 
 from judge_core import Cascade, HumanQueue, JevJudge, LLMJudge, RuleJudge, Store, load_policies
 from judge_core.calibration import Calibrator, calibrator_from_dict
-from judge_core.judges.llm import DEFAULT_MODEL
+from judge_core.judges.llm import llm_model
 from judge_core.policy import OptionGroup
 from judge_core.types import JudgeError, JudgeRequest, JudgeResult
 from ops_judge.ci.actions import plan_action
@@ -119,7 +119,7 @@ def github_incidents() -> list[dict]:
 def rerun_calibrators() -> dict[tuple[str, str], Calibrator]:
     """Calibration for P(a rerun fixes it), or nothing when it was fitted on another model's answers."""
     data = json.loads(CALIBRATORS.read_text(encoding="utf-8"))
-    model = os.environ.get("OPSJUDGE_LLM_MODEL", DEFAULT_MODEL)
+    model = llm_model()
     if data["model"] != model:
         print(f"--rerun-above ignored: the calibration was fitted on {data['model']}, not {model}", file=sys.stderr)
         return {}

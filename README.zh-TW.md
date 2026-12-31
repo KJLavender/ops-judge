@@ -236,7 +236,7 @@ ops-judge review export > labels.jsonl                 # 已回答的案例，�
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest                      # 109 個測試，不連網
+python -m pytest                      # 93 個測試，不連網
 
 ops-judge triage <run 網址>            # 需要已登入的 gh CLI
 ops-judge triage <run 網址> --jev http://127.0.0.1:8094/v1/systemone   # 加上本機的 decision model
@@ -282,8 +282,9 @@ python scripts/build_site.py
 
 ## 目錄
 
+判斷器（規則、決策模型、LLM、人工佇列）、policy、串接、稽核紀錄和校準放在另一個套件 [judge-core](https://github.com/KJLavender/judge-core)，`pip install` 時會從 GitHub 下載。
+
 ```
-judge_core/           各層判斷器（規則、Jev/System One、LLM、人工佇列）、policy、串接、稽核紀錄、校準、評估
 ops_judge/ci/         log 擷取、事實、額外線索、GitHub 存取、動作和執行
 ops_judge/alerts/     Prometheus 客戶端、告警事實、分流、監看／webhook 服務
 ops_judge/triage.py   CI 指令
