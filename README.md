@@ -236,7 +236,7 @@ You need Python 3.11+.
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest                      # 109 tests, no network
+python -m pytest                      # 93 tests, no network
 
 ops-judge triage <run-url>            # needs an authenticated gh CLI
 ops-judge triage <run-url> --jev http://127.0.0.1:8094/v1/systemone   # add a local decision model
@@ -282,8 +282,9 @@ python scripts/build_site.py
 
 ## Layout
 
+The judges (rules, decision model, LLM, human queue), policies, cascade, audit store and calibration live in a separate package, [judge-core](https://github.com/KJLavender/judge-core), which `pip install` fetches from GitHub.
+
 ```
-judge_core/           judges (rule, Jev/System One, LLM, human queue), policies, cascade, audit store, calibration, evaluation
 ops_judge/ci/         log extraction, facts, context facts, GitHub access, actions and their execution
 ops_judge/alerts/     Prometheus client, alert facts, routing, watch / webhook service
 ops_judge/triage.py   the CI command
