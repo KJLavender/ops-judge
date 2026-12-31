@@ -41,6 +41,7 @@ def test_unsure_cause_but_likely_transient_is_rerun_and_not_queued():
     assert plan_action(d, is_fork_pr=True, already_rerun=False).kind == "comment_pr"
     note = comment_body(Context("o/r", 1, 1, "j", "u", 3, d.model_dump(), {}), Action("rerun", ""))
     assert "80% chance that a rerun fixes it" in note and "**flaky_test**" in note
+    assert "cause is unclear, but a rerun will probably fix this" in note and "not your code" not in note
 
 
 @pytest.mark.parametrize("above,calibrators", [(0.9, CAL), (None, CAL), (0.1, {})])

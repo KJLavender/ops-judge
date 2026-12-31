@@ -8,6 +8,7 @@ import subprocess
 import time
 from collections import defaultdict
 from datetime import datetime
+from urllib.parse import quote
 
 
 def gh(path: str, raw: bool = False):
@@ -35,6 +36,19 @@ def wait_for_rate_limit() -> None:
 
 def ts(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def fork_pull_requests(repo: str, run: dict) -> list[dict]:
+    """The open PR behind a run from a fork. GitHub leaves `pull_requests` empty for those, so look it up by
+    head branch. The PR whose head is still this commit comes first."""
+    head = run.get("head_repository") or {}
+    if not head or head["full_name"] == repo or run.get("event") not in ("pull_request", "pull_request_target"):
+        return []
+    try:
+        prs = gh(f"repos/{repo}/pulls?state=open&head={quote(head['owner']['login'] + ':' + run['head_branch'], safe='')}")
+    except RuntimeError:
+        return []
+    return sorted(prs, key=lambda p: p["head"]["sha"] != run["head_sha"])
 
 
 def changed_files(repo: str, run: dict) -> list[str]:

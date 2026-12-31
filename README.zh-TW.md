@@ -8,6 +8,46 @@ CI 的 job（自動建置或跑測試的工作，這裡指 GitHub Actions）失�
 
 287 筆評估案例都可以在這裡逐筆看：https://kjlavender.github.io/ops-judge/
 
+## 加到你的 repo
+
+在預設分支存成 `.github/workflows/ops-judge.yml`，並把 `workflows` 換成你自己 CI workflow 的名稱：
+
+```yaml
+name: ops-judge
+on:
+  workflow_run:
+    workflows: [CI]            # 你的 CI workflow 名稱
+    types: [completed]
+permissions:
+  actions: write               # 重跑失敗的 job
+  pull-requests: write         # 在 PR 留言
+  issues: write
+  contents: read
+jobs:
+  triage:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: KJLavender/ops-judge@v0.1.1
+        with:
+          claude-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          rerun-above: "0.7"           # 原因不明、但重跑很可能會好的也重跑
+```
+
+接著執行 `claude setup-token`，把結果存成 repo 的 secret，名稱是 `CLAUDE_CODE_OAUTH_TOKEN`。這會用你的 Claude 訂閱。沒有設也能跑，但只剩幾條固定規則在判斷，大部分失敗會得到「不確定」。
+
+PR 的 CI 失敗時，它會留言，第一句是下面其中一種（留言本身是英文）：
+
+- Probably not your code. A rerun should fix this.：大概不是你的程式，重跑就好。它也會自動把失敗的 job 重跑一次，但來自 fork 的 PR 不會。
+- Probably a problem in the code. A rerun is unlikely to help.：大概是程式壞了，重跑多半沒用。
+- Probably a problem in the CI setup. A rerun is unlikely to help.：大概是 CI 設定有問題，重跑多半沒用。
+- The cause is unclear, but a rerun will probably fix this.：原因不明，但重跑很可能會好。這種也會自動重跑。
+- Not sure whether the code is broken or a rerun would fix this.：不確定是哪一種。
+
+會放 `rerun-above` 這一行，是因為沒有它的話工具很保守：我測的 287 個失敗裡有 199 個得到「不確定」。加上之後降到 21 個，代價是大約每七次重跑有一次白跑。如果原因不明的寧可讓人看，就把這行拿掉。這個功能要靠 LLM，沒設 secret 時不會有作用。
+
+第一句下面會接著列出第一個錯誤和判斷的原因。其他行為寫在[後面](#用在你的-repo)。
+
 ## 實際長什麼樣子
 
 指定任何一個公開的 GitHub Actions run 就能分析。下面這個 run 第一次失敗、重跑後通過，ops-judge 只看得到第一次的資料。
@@ -156,7 +196,7 @@ CI 失敗 → ops-judge
 
 ## 用在你的 repo
 
-把 [`examples/workflows/ops-judge.yml`](examples/workflows/ops-judge.yml) 複製到 `.github/workflows/`。被監看的 workflow 失敗時，它會分析失敗的 job（前三個，可以用 `extra-args: "--max-jobs 10"` 調整），然後照判斷結果動手：
+設定方式寫在[最前面](#加到你的-repo)；[`examples/workflows/ops-judge.yml`](examples/workflows/ops-judge.yml) 是同一份檔案，另外列出可選的設定。被監看的 workflow 失敗時，它會分析失敗的 job（前三個，可以用 `extra-args: "--max-jobs 10"` 調整），然後照判斷結果動手：
 
 - 偶發（flaky test、基礎設施）：把失敗的 job 重跑一次。
 - 環境或基礎設施問題：另外發到 `OPSJUDGE_NOTIFY_WEBHOOK`（Slack 相容），沒設定就寫進 job summary。
@@ -164,7 +204,7 @@ CI 失敗 → ops-judge
 - 判成偶發、重跑後卻又失敗的，會補一則留言，說這大概是真的問題。
 - 來自 fork 的 PR 永遠不自動重跑。
 
-設定 `rerun-above: "0.7"`，原因不明、但重跑很可能會好的失敗也會自動重跑。想先觀察它判得準不準，就先不要設。
+範例裡設了 `rerun-above: "0.7"`，原因不明、但重跑很可能會好的失敗也會自動重跑。Action 本身預設不開，要自己設。想先觀察它判得準不準，就把這行拿掉。
 
 要用 LLM 那一層，請加一個 `CLAUDE_CODE_OAUTH_TOKEN` secret（用 `claude setup-token` 產生）。沒有的話只會跑規則那一層，看不清楚的就交給人。對一個看不清楚的關卡來說，這正是該有的行為。
 
@@ -196,7 +236,7 @@ ops-judge review export > labels.jsonl                 # 已回答的案例，�
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest                      # 96 個測試，不連網
+python -m pytest                      # 109 個測試，不連網
 
 ops-judge triage <run 網址>            # 需要已登入的 gh CLI
 ops-judge triage <run 網址> --jev http://127.0.0.1:8094/v1/systemone   # 加上本機的 decision model

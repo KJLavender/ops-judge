@@ -61,29 +61,61 @@ def pr_number(repo: str, run: dict) -> int | None:
     return prs[0]["number"] if prs else None
 
 
+# The first line of the note answers the author's question: is it my code, or do I just rerun it?
+HEADLINES = {
+    "flaky_test": "Probably not your code. A rerun should fix this.",
+    "infrastructure": "Probably not your code. A rerun should fix this.",
+    "code_bug": "Probably a problem in the code. A rerun is unlikely to help.",
+    "environment": "Probably a problem in the CI setup. A rerun is unlikely to help.",
+}
+RERUN_LIKELY = "The cause is unclear, but a rerun will probably fix this."  # decided by --rerun-above
+NOT_SURE = "Not sure whether the code is broken or a rerun would fix this."
+
+
+def marker_for(run_id: int, job: str) -> str:
+    # Without ">" a job name cannot close the hidden comment early.
+    return MARKER.format(run_id=run_id, job=job.replace(">", ""))
+
+
+def code(text: str) -> str:
+    """Inline code. Job and file names can come from a fork, so they must not be able to end the code span."""
+    return "`" + text.replace("`", "'") + "`"
+
+
+def next_step(verdict: str | None, action: Action, rerun_ok: bool) -> str | None:
+    if action.kind == "rerun":
+        return ("Rerunning the failed jobs once." if rerun_ok else
+                "The run could not be rerun automatically. Please rerun it by hand.")
+    if verdict in TRANSIENT:  # plan_action holds these back only for forks
+        return "Pull requests from forks are never rerun automatically. A maintainer can rerun the failed jobs."
+    if action.kind == "notify_platform":
+        return "Someone who looks after the CI setup should check this."
+    if action.kind == "needs_review":
+        return "A person should take a look."
+    return None
+
+
 def comment_body(ctx: Context, action: Action, rerun_ok: bool = True) -> str:
     d, s = ctx.decision, ctx.state
-    verdict = d["decision"] if d["status"] == "decided" else "not sure"
-    lines = [MARKER.format(run_id=ctx.run_id, job=ctx.job),
-             f"**ops-judge** looked at the failed job [`{ctx.job}`]({ctx.job_url}): **{verdict}**"
-             + ("" if d["status"] != "decided" else
-                f" as the likeliest cause ({d['confidence']:.0%} chance that a rerun fixes it, decided by {d['decided_by']})"
-                if d.get("basis") == "rerun_fixes_it" else
-                f" (confidence {d['confidence']:.2f}, decided by {d['decided_by']})"),
-             ""]
+    verdict = d["decision"] if d["status"] == "decided" else None
+    by_chance = d.get("basis") == "rerun_fixes_it"
+    headline = RERUN_LIKELY if verdict and by_chance else HEADLINES.get(verdict, NOT_SURE)
+    looked = f"ops-judge looked at the failed job [{code(ctx.job)}]({ctx.job_url})."
+    # followup_after_rerun looks for the bold cause to see what this note said.
+    if verdict and by_chance:
+        looked += f" Likeliest cause: **{verdict}** ({d['confidence']:.0%} chance that a rerun fixes it, decided by {d['decided_by']})."
+    elif verdict:
+        looked += f" Cause: **{verdict}** (confidence {d['confidence']:.2f}, decided by {d['decided_by']})."
+    lines = [marker_for(ctx.run_id, ctx.job), f"### {headline}", ""]
+    if step := next_step(verdict, action, rerun_ok):
+        lines += [step, ""]
+    lines += [looked, ""]
     if s.get("first_error_line"):
-        lines += ["First error:", "```", s["first_error_line"][:300], "```"]
+        lines += ["First error:", "```", s["first_error_line"][:300].replace("```", "'''"), "```"]
     if s.get("overlapping_files"):
-        lines.append("The stack trace touches files changed in this PR: " + ", ".join(f"`{f}`" for f in s["overlapping_files"][:5]))
+        lines.append("The stack trace touches files changed in this PR: " + ", ".join(code(f) for f in s["overlapping_files"][:5]))
     if s.get("main_pass_rate") is not None:
         lines.append(f"This job passed {s['main_pass_rate']:.0%} of {s['main_runs_considered']} recent runs on the default branch.")
-    lines += ["", {
-        "rerun": "Rerunning the failed jobs once." if rerun_ok else
-                 "A rerun would probably fix this, but the run could not be rerun automatically. Please rerun it by hand.",
-        "comment_pr": f"Next step: {action.reason}.",
-        "notify_platform": "Looks like an environment / infrastructure problem; the platform team has been told.",
-        "needs_review": "Not confident enough to act automatically. A person should take a look.",
-    }.get(action.kind, action.reason)]
     lines.append("\n<sub>Automated triage; it can be wrong.</sub>")
     return "\n".join(lines)
 
@@ -156,7 +188,7 @@ def execute(ctx: Context, action: Action, dry_run: bool = False) -> Outcome:
     if ctx.pr_number is None:
         out.skipped.append("comment: run is not attached to a pull request in this repo")
     else:
-        marker = MARKER.format(run_id=ctx.run_id, job=ctx.job)
+        marker = marker_for(ctx.run_id, ctx.job)
         body = comment_body(ctx, action, rerun_ok)
         existing = find_comment(ctx.repo, ctx.pr_number, marker)
         if existing is None:
@@ -177,12 +209,12 @@ def followup_after_rerun(repo: str, run: dict, job: str, job_url: str, dry_run: 
     pr = pr_number(repo, run)
     if pr is None:
         return out
-    marker = MARKER.format(run_id=run["id"], job=job)
-    followup = MARKER.format(run_id=run["id"], job=job + ":followup")
+    marker = marker_for(run["id"], job)
+    followup = marker_for(run["id"], job + ":followup")
     note = find_comment(repo, pr, marker)
     called_transient = bool(note) and any(f"**{c}**" in note["body"] for c in TRANSIENT)
     if called_transient and not already_commented(repo, pr, followup):
-        body = f"{followup}\n**ops-judge**: [`{job}`]({job_url}) failed again after the rerun, so this is probably " \
+        body = f"{followup}\n**ops-judge**: [{code(job)}]({job_url}) failed again after the rerun, so this is probably " \
                f"not a flake. Treating it as a code problem."
         out.attempt(f"{'[dry-run] ' if dry_run else ''}follow-up comment on PR #{pr}",
                     lambda: run_cmd(["gh", "pr", "comment", str(pr), "-R", repo, "--body", body], dry_run))

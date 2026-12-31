@@ -1,8 +1,9 @@
 import pytest
 
-from ops_judge.ci import executor
-from ops_judge.ci.actions import Action
-from ops_judge.ci.executor import Context, execute, followup_after_rerun, pr_number
+from judge_core.cascade import Decision
+from ops_judge.ci import executor, github
+from ops_judge.ci.actions import Action, plan_action
+from ops_judge.ci.executor import Context, comment_body, execute, followup_after_rerun, pr_number
 
 
 @pytest.fixture
@@ -123,3 +124,46 @@ def test_failed_comment_or_webhook_does_not_raise(gh_calls, monkeypatch):
     monkeypatch.setattr(executor, "run_cmd", run_cmd)
     out = execute(ctx(), Action("rerun", "infra", also_notify=True))
     assert len(out.failed) == 2 and any("rerun failed jobs" in x for x in out.done)
+
+
+@pytest.mark.parametrize("cause,fork,headline,step", [
+    ("flaky_test", False, "A rerun should fix this", "Rerunning the failed jobs once"),
+    ("infrastructure", False, "A rerun should fix this", "Rerunning the failed jobs once"),
+    ("flaky_test", True, "A rerun should fix this", "A maintainer can rerun"),
+    ("infrastructure", True, "A rerun should fix this", "A maintainer can rerun"),
+    ("code_bug", False, "problem in the code", None),
+    ("environment", False, "problem in the CI setup", "looks after the CI setup"),
+    (None, False, "Not sure", "A person should take a look"),
+])
+def test_note_opens_with_the_verdict_in_plain_words(cause, fork, headline, step):
+    d = Decision(policy_id="ci_failure_class", status="decided" if cause else "queued", decision=cause,
+                 confidence=0.9 if cause else None, decided_by="llm" if cause else None)
+    note = comment_body(ctx(decision=d.model_dump()), plan_action(d, is_fork_pr=fork, already_rerun=False))
+    first = note.split("\n")[1]
+    assert first.startswith("### ") and headline in first
+    assert step is None or step in note
+    assert ("Rerunning" in note) == (step is not None and step.startswith("Rerunning"))
+    assert cause is None or f"**{cause}**" in note  # what followup_after_rerun looks for
+
+
+def test_names_from_a_fork_cannot_break_out_of_the_note():
+    note = comment_body(ctx(job="x` --> @team", state={"first_error_line": "```", "overlapping_files": ["a`b.py"]}),
+                        Action("needs_review", "?"))
+    assert note.split("\n")[0].count("-->") == 1 and note.split("\n")[0].endswith("-->")
+    assert "[`x' --> @team`]" in note and "`a'b.py`" in note and note.count("```") == 2
+
+
+def test_fork_pr_is_found_by_its_head_branch(monkeypatch):
+    seen = []
+    base = {"repo": {"url": "https://api.github.com/repos/o/r"}}
+    prs = [{"number": 4, "head": {"sha": "other"}, "base": base}, {"number": 5, "head": {"sha": "s"}, "base": base}]
+    monkeypatch.setattr(github, "gh", lambda path, raw=False: seen.append(path) or prs)
+    run = {"event": "pull_request", "head_branch": "fix/a&b", "head_sha": "s", "pull_requests": [],
+           "head_repository": {"full_name": "me/r", "owner": {"login": "me"}}}
+    found = github.fork_pull_requests("o/r", run)
+    assert pr_number("o/r", {"pull_requests": found}) == 5 and "head=me%3Afix%2Fa%26b" in seen[0]
+    # Not a fork, not a pull request, or the fork is gone: no lookup.
+    own = {"full_name": "o/r", "owner": {"login": "o"}}
+    for change in ({"head_repository": own}, {"event": "push"}, {"head_repository": None}):
+        assert github.fork_pull_requests("o/r", run | change) == []
+    assert len(seen) == 1
