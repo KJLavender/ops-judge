@@ -13,7 +13,13 @@ permissions:
 
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [disk-1, disk-2, unclear]
     runs-on: ubuntu-latest
+    env:
+      DEMO_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
