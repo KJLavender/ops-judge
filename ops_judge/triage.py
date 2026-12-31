@@ -33,7 +33,7 @@ from ops_judge.ci.executor import Context, execute, followup_after_rerun, pr_num
 from ops_judge.ci import context
 from ops_judge.ci.extract import error_excerpt, failing_tests, stack_frames
 from ops_judge.ci.facts import CIFailure, build_state, first_error_line
-from ops_judge.ci.github import all_jobs, changed_files, changed_hunks, gh, job_history, main_runs, ts, workflow_runs
+from ops_judge.ci.github import all_jobs, changed_files, changed_hunks, fork_pull_requests, gh, job_history, main_runs, ts, workflow_runs
 from ops_judge.ci.templates import TemplateIndex, mask
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -172,6 +172,7 @@ def triage(args) -> list[dict]:
     jobs, outcome = failed_jobs(repo, run, job_id)
     if not jobs:
         sys.exit("no failed jobs in this run")
+    run["pull_requests"] = run.get("pull_requests") or fork_pull_requests(repo, run)
     head = (run.get("head_repository") or {}).get("full_name")
     shared = {
         "repo": repo, "run": run, "outcome": outcome, "is_fork": bool(head and head != repo),

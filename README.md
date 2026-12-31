@@ -8,6 +8,46 @@ It tries the cheap things first. A regex can tell you the disk is full. A small 
 
 You can browse all 287 evaluated failures here: https://kjlavender.github.io/ops-judge/
 
+## Add it to your repository
+
+Save this as `.github/workflows/ops-judge.yml` on your default branch, and put the name of your own CI workflow in `workflows`:
+
+```yaml
+name: ops-judge
+on:
+  workflow_run:
+    workflows: [CI]            # the name of your CI workflow
+    types: [completed]
+permissions:
+  actions: write               # rerun failed jobs
+  pull-requests: write         # comment on the PR
+  issues: write
+  contents: read
+jobs:
+  triage:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: KJLavender/ops-judge@v0.1.1
+        with:
+          claude-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          rerun-above: "0.7"           # also rerun when the cause is unclear but a rerun would probably fix it
+```
+
+Then run `claude setup-token` and save the result as a repository secret named `CLAUDE_CODE_OAUTH_TOKEN`. This uses your Claude subscription. Without the secret it still runs, but only a few fixed rules decide, so most failures get "not sure".
+
+When CI fails on a pull request, it leaves a comment that starts with one of these:
+
+- Probably not your code. A rerun should fix this. (It also reruns the failed jobs once, except on pull requests from forks.)
+- Probably a problem in the code. A rerun is unlikely to help.
+- Probably a problem in the CI setup. A rerun is unlikely to help.
+- The cause is unclear, but a rerun will probably fix this. (It reruns these too.)
+- Not sure whether the code is broken or a rerun would fix this.
+
+The `rerun-above` line is there because the tool is careful without it: 199 of the 287 failures I tested got "not sure". With it, 21 did, and about one rerun in seven was wasted. Remove the line if you would rather have a person look at the unclear ones. It needs the LLM, so without the secret it does nothing.
+
+Below that first line come the first error and the cause it settled on. Everything else it does is described [further down](#use-it-on-your-repository).
+
 ## What it looks like
 
 Point it at any public GitHub Actions run. This run failed on the first attempt and passed on the second. ops-judge only sees the first attempt.
@@ -156,7 +196,7 @@ CI failure → ops-judge
 
 ## Use it on your repository
 
-Copy [`examples/workflows/ops-judge.yml`](examples/workflows/ops-judge.yml) to `.github/workflows/`. When a watched workflow fails, it triages the failed jobs (the first three; change that with `extra-args: "--max-jobs 10"`) and acts on the decision:
+The setup is [at the top](#add-it-to-your-repository); [`examples/workflows/ops-judge.yml`](examples/workflows/ops-judge.yml) is the same file with the optional settings. When a watched workflow fails, it triages the failed jobs (the first three; change that with `extra-args: "--max-jobs 10"`) and acts on the decision:
 
 - Transient (flaky test, infrastructure): rerun the failed jobs once.
 - Environment or infrastructure: also post to `OPSJUDGE_NOTIFY_WEBHOOK` (Slack-compatible), or to the job summary if that is not set.
@@ -164,7 +204,7 @@ Copy [`examples/workflows/ops-judge.yml`](examples/workflows/ops-judge.yml) to `
 - A job it called transient that fails again after the rerun gets a follow-up saying it is probably a real problem.
 - Runs from fork pull requests are never rerun automatically.
 
-Set `rerun-above: "0.7"` to also rerun failures whose cause is unclear but that a rerun would probably fix. Start without it if you want to see its calls first.
+The example sets `rerun-above: "0.7"`, which also reruns failures whose cause is unclear but that a rerun would probably fix. The Action leaves this off unless you set it. Remove it if you want to see its calls first.
 
 For the LLM tier, add a `CLAUDE_CODE_OAUTH_TOKEN` secret (create it with `claude setup-token`). Without it only the rule tier runs, and unclear cases are handed to a person, which is what you want from a gate that can't see well.
 
@@ -196,7 +236,7 @@ You need Python 3.11+.
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest                      # 96 tests, no network
+python -m pytest                      # 105 tests, no network
 
 ops-judge triage <run-url>            # needs an authenticated gh CLI
 ops-judge triage <run-url> --jev http://127.0.0.1:8094/v1/systemone   # add a local decision model

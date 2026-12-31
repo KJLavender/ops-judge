@@ -1,5 +1,5 @@
 name: ops-judge
-description: Triage a failed GitHub Actions run (rerun / explain on the PR / notify) with a calibrated rule → decision model → LLM → human cascade.
+description: When CI fails, comment on the pull request whether the code is broken or a rerun should fix it, and rerun it if so.
 branding:
   icon: activity
   color: blue
@@ -30,7 +30,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-python@v5
+    - uses: actions/setup-python@v7
       with:
         python-version: "3.11"
     - name: Install ops-judge
@@ -40,6 +40,10 @@ runs:
       if: inputs.claude-oauth-token != ''
       shell: bash
       run: npm install --silent -g @anthropic-ai/claude-code
+    - name: Say that only rules decide
+      if: inputs.claude-oauth-token == '' && inputs.typesafe-api-key == ''
+      shell: bash
+      run: echo "::notice title=ops-judge::No claude-oauth-token set, so only the built-in rules decide and most failures will be marked 'not sure'. Create a token with 'claude setup-token'."
     - name: Triage
       shell: bash
       env:
