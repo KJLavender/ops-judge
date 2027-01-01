@@ -28,7 +28,7 @@ jobs:
     if: github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     steps:
-      - uses: KJLavender/ops-judge@v0.1.1
+      - uses: KJLavender/ops-judge@v0.1.2
         with:
           claude-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           rerun-above: "0.7"           # 原因不明、但重跑很可能會好的也重跑
@@ -46,7 +46,7 @@ PR 的 CI 失敗時，它會留言，第一句是下面其中一種（留言本�
 
 會放 `rerun-above` 這一行，是因為沒有它的話工具很保守：我測的 287 個失敗裡有 199 個得到「不確定」。加上之後降到 21 個，代價是大約每七次重跑有一次白跑。如果原因不明的寧可讓人看，就把這行拿掉。這個功能要靠 LLM，沒設 secret 時不會有作用。
 
-第一句下面會接著列出第一個錯誤和判斷的原因。其他行為寫在[後面](#用在你的-repo)。
+第一句下面會接著列出第一個錯誤，以及判斷出來的原因（原因不明時不會寫）。其他行為寫在[後面](#用在你的-repo)。
 
 ## 實際長什麼樣子
 
