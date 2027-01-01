@@ -16,10 +16,12 @@ Both are made on purpose. Open a pull request for each, from a branch in the sam
 1. A failure that a rerun fixes. Add an empty file at `demo/registry-outage`. The first attempt of every CI run then fails with a DNS error ("Failed to resolve 'registry.example.org'"), like a short outage of a package registry. From the second attempt on, the test passes. The logic is in `demo/tests/test_registry.py`.
 2. A failure that a rerun does not fix. Break `demo/src/calc.py`, for example by changing the tax math in `total()`. `demo/tests/test_calc.py` then fails on every attempt.
 
-The demo used to be a separate repository, [ops-judge-demo](https://github.com/KJLavender/ops-judge-demo). What ops-judge did on two pull requests there, with the LLM tier on:
+Two open pull requests show what ops-judge did, with the LLM tier on. They are kept open as examples and are not meant to be merged:
 
-- [#1](https://github.com/KJLavender/ops-judge-demo/pull/1) (the registry outage): it called the failure infrastructure (0.81), reran the job, and attempt 2 passed.
-- [#2](https://github.com/KJLavender/ops-judge-demo/pull/2) (the broken test): it called the failure a code bug (0.78), explained why on the pull request, and did not rerun. When someone reran it by hand and it failed again, ops-judge added nothing, because it had never called that one a flake.
+- [#7](https://github.com/KJLavender/ops-judge/pull/7) (the registry outage): it called the failure infrastructure (0.83), reran the job, and attempt 2 passed.
+- [#8](https://github.com/KJLavender/ops-judge/pull/8) (the broken test): it called the failure a code bug (0.80), said so on the pull request, and did not rerun.
+
+The demo used to be a separate repository, [ops-judge-demo](https://github.com/KJLavender/ops-judge-demo), which is now archived.
 
 ## Setup if you copy this
 

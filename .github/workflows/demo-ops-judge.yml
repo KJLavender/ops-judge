@@ -20,3 +20,4 @@ jobs:
       - uses: KJLavender/ops-judge@main
         with:
           claude-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          rerun-above: "0.7"

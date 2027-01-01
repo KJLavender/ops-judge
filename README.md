@@ -208,10 +208,10 @@ The example sets `rerun-above: "0.7"`, which also reruns failures whose cause is
 
 For the LLM tier, add a `CLAUDE_CODE_OAUTH_TOKEN` secret (create it with `claude setup-token`). Without it only the rule tier runs, and unclear cases are handed to a person, which is what you want from a gate that can't see well.
 
-The [`demo/`](demo/README.md) folder is a tiny project with two failures you can trigger yourself. It used to be a separate repository, [ops-judge-demo](https://github.com/KJLavender/ops-judge-demo), and these two pull requests there show what ops-judge did:
+The [`demo/`](demo/README.md) folder is a tiny project with two failures you can trigger yourself. Two open pull requests show what ops-judge did with them:
 
-- In [#1](https://github.com/KJLavender/ops-judge-demo/pull/1), the first CI attempt hit a simulated registry outage. ops-judge called it infrastructure (0.81), reran it, and attempt 2 passed.
-- In [#2](https://github.com/KJLavender/ops-judge-demo/pull/2), a change broke a test. It called it a code bug (0.78), explained why on the PR, and did not rerun. When #2 was rerun by hand and failed again, it stayed quiet, because it had never called that one a flake.
+- In [#7](https://github.com/KJLavender/ops-judge/pull/7), the first CI attempt hit a simulated registry outage. ops-judge called it infrastructure (0.83), reran it, and attempt 2 passed.
+- In [#8](https://github.com/KJLavender/ops-judge/pull/8), a change broke a test. It called it a code bug (0.80), said so on the PR, and did not rerun.
 
 ### Cases it wasn't sure about
 

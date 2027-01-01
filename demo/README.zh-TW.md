@@ -16,10 +16,12 @@
 1. 重跑就會好的失敗。在 `demo/registry-outage` 新增一個空檔案。之後每次 CI 的第一次執行都會出現 DNS 錯誤（「Failed to resolve 'registry.example.org'」），像套件 registry 短暫掛掉一樣；從第二次執行起，測試就會通過。邏輯寫在 `demo/tests/test_registry.py`。
 2. 重跑也沒用的失敗。把 `demo/src/calc.py` 改壞，例如改掉 `total()` 裡算稅的部分，`demo/tests/test_calc.py` 就會每次都失敗。
 
-這個 demo 原本是獨立的 repo [ops-judge-demo](https://github.com/KJLavender/ops-judge-demo)。下面是 ops-judge 在那邊兩個 PR 上做了什麼（當時有開 LLM 那一層）：
+有兩個開著的 PR，可以看到 ops-judge 做了什麼（有開 LLM 那一層）。它們是留著當範例的，不會合併：
 
-- [#1](https://github.com/KJLavender/ops-judge-demo/pull/1)（registry 故障）：它判為基礎設施問題（0.81），重跑 job，第二次就過了。
-- [#2](https://github.com/KJLavender/ops-judge-demo/pull/2)（測試被改壞）：它判為程式錯誤（0.78），在 PR 上說明原因，沒有重跑。之後有人手動重跑、又失敗了，ops-judge 也沒有多說什麼，因為它從來沒說過這是偶發。
+- [#7](https://github.com/KJLavender/ops-judge/pull/7)（registry 故障）：它判為基礎設施問題（0.83），重跑 job，第二次就過了。
+- [#8](https://github.com/KJLavender/ops-judge/pull/8)（測試被改壞）：它判為程式錯誤（0.80），在 PR 上說明，沒有重跑。
+
+這個 demo 原本是獨立的 repo [ops-judge-demo](https://github.com/KJLavender/ops-judge-demo)，現在已封存。
 
 ## 自己複製去用時的設定
 
