@@ -28,7 +28,7 @@ jobs:
     if: github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     steps:
-      - uses: KJLavender/ops-judge@v0.1.1
+      - uses: KJLavender/ops-judge@v0.1.2
         with:
           claude-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           rerun-above: "0.7"           # also rerun when the cause is unclear but a rerun would probably fix it
@@ -46,7 +46,7 @@ When CI fails on a pull request, it leaves a comment that starts with one of the
 
 The `rerun-above` line is there because the tool is careful without it: 199 of the 287 failures I tested got "not sure". With it, 21 did, and about one rerun in seven was wasted. Remove the line if you would rather have a person look at the unclear ones. It needs the LLM, so without the secret it does nothing.
 
-Below that first line come the first error and the cause it settled on. Everything else it does is described [further down](#use-it-on-your-repository).
+Below that first line come the first error and the cause, if it settled on one. Everything else it does is described [further down](#use-it-on-your-repository).
 
 ## What it looks like
 

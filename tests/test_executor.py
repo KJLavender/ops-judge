@@ -74,8 +74,9 @@ def test_followup_only_after_our_own_note(gh_calls):
     assert followup_after_rerun("o/r", run, "test", "u").done == []      # we never commented: stay quiet
     comments.append("<!-- ops-judge:7:test --> **code_bug**")
     assert followup_after_rerun("o/r", run, "test", "u").done == []      # we never called it a flake
-    comments[0] = "<!-- ops-judge:7:test --> **flaky_test**"
-    assert len(followup_after_rerun("o/r", run, "test", "u").done) == 1
+    for said in ("**flaky_test**", executor.RERUN_LIKELY):               # we said a rerun would fix it
+        comments[0] = f"<!-- ops-judge:7:test --> {said}"
+        assert len(followup_after_rerun("o/r", run, "test", "u").done) == 1
     assert "failed again after the rerun" in calls[-1][-1]
 
 

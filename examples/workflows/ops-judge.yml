@@ -17,7 +17,7 @@ jobs:
     if: github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     steps:
-      - uses: KJLavender/ops-judge@v0.1.1
+      - uses: KJLavender/ops-judge@v0.1.2
         with:
           claude-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}   # optional: `claude setup-token`
           rerun-above: "0.7"         # optional: also rerun when the cause is unclear but a rerun would probably fix it

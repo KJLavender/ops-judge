@@ -101,9 +101,10 @@ def comment_body(ctx: Context, action: Action, rerun_ok: bool = True) -> str:
     by_chance = d.get("basis") == "rerun_fixes_it"
     headline = RERUN_LIKELY if verdict and by_chance else HEADLINES.get(verdict, NOT_SURE)
     looked = f"ops-judge looked at the failed job [{code(ctx.job)}]({ctx.job_url})."
-    # followup_after_rerun looks for the bold cause to see what this note said.
+    # followup_after_rerun looks for the bold cause or RERUN_LIKELY to see what this note said.
     if verdict and by_chance:
-        looked += f" Likeliest cause: **{verdict}** ({d['confidence']:.0%} chance that a rerun fixes it, decided by {d['decided_by']})."
+        # No cause here: `verdict` is only the likeliest of the transient ones, and another cause may have scored higher.
+        looked += f" Estimated chance that a rerun fixes it: {d['confidence']:.0%} (decided by {d['decided_by']})."
     elif verdict:
         looked += f" Cause: **{verdict}** (confidence {d['confidence']:.2f}, decided by {d['decided_by']})."
     lines = [marker_for(ctx.run_id, ctx.job), f"### {headline}", ""]
@@ -212,7 +213,7 @@ def followup_after_rerun(repo: str, run: dict, job: str, job_url: str, dry_run: 
     marker = marker_for(run["id"], job)
     followup = marker_for(run["id"], job + ":followup")
     note = find_comment(repo, pr, marker)
-    called_transient = bool(note) and any(f"**{c}**" in note["body"] for c in TRANSIENT)
+    called_transient = bool(note) and any(s in note["body"] for s in (RERUN_LIKELY, *(f"**{c}**" for c in TRANSIENT)))
     if called_transient and not already_commented(repo, pr, followup):
         body = f"{followup}\n**ops-judge**: [{code(job)}]({job_url}) failed again after the rerun, so this is probably " \
                f"not a flake. Treating it as a code problem."

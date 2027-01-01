@@ -1,6 +1,6 @@
 [project]
 name = "ops-judge"
-version = "0.1.1"
+version = "0.1.2"
 description = "Calibrated, auditable judgment layer (Jev -> LLM -> human) for CI failure triage and alert noise reduction"
 requires-python = ">=3.11"
 dependencies = [
